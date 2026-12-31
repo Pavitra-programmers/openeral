@@ -35,7 +35,7 @@ function assertSandboxName(name) {
 }
 
 async function runFuseCli(args, timeoutMs = 30_000) {
-  await ensureManagedFuseGateway();
+  await ensureManagedFuseGateway({ reuseHealthy: true });
   const command = buildFuseCliCommand(args);
   return wslRun(
     ["-d", DISTRO_NAME, "--", "bash", "-lc", `timeout ${Math.ceil(timeoutMs / 1_000)} ${command}`],

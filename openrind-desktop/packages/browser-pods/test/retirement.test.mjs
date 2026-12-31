@@ -26,12 +26,12 @@ test('Claude still starts with stale managed browser credentials and flushes FUS
   assert.equal(await readFile(flush, 'utf8'), 'flush\n');
 });
 
-test('primary images agree on client packaging without another FUSE contract bump', async () => {
+test('primary images agree on the sandbox-key authentication contract', async () => {
   const paths = ['Dockerfile.openrind-shell', 'Dockerfile.openeral', 'sandboxes/openeral/Dockerfile'];
   const content = [];
   for (const path of paths) content.push(await readFile(new URL(path, root), 'utf8'));
   assert.equal(content[0], content[1]); assert.equal(content[0], content[2]);
-  assert.match(content[0], /fuse-haloop-required-v29-browser-client/);
+  assert.match(content[0], /fuse-haloop-required-v30-sandbox-keys/);
   assert.match(content[0], /install-agent-browser\.mjs/);
   const skill = await readFile(new URL('.claude/skills/openrind-browser/SKILL.md', root), 'utf8');
   assert.match(skill, /name: openrind-browser/);

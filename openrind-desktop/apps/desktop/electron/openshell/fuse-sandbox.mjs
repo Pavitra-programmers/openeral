@@ -122,7 +122,7 @@ export async function prepareEffectiveFusePolicyPath(customGatewayUrl, customCol
   }
 }
 
-const IMAGE_CONTRACT = "fuse-haloop-required-v29-browser-client";
+const IMAGE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys";
 const SESSION_MARKER = "/var/lib/openrind-shell/runtime/desktop-session";
 const CLAUDE_HOME_MOUNT = "/sandbox/claude-home";
 const CLAUDE_HOME_VOLUME_PREFIX = "openrind-claude-home-";
@@ -862,20 +862,30 @@ async function deleteIfPresent(name) {
   }
 }
 
+function sandboxDiagnosticExcerpt(value, maxLength = 6000) {
+  const clean = String(value ?? "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, "postgres://[redacted]")
+    .trim();
+  if (clean.length <= maxLength) return clean;
+  const half = Math.floor(maxLength / 2);
+  return `${clean.slice(0, half)}\n… diagnostics truncated …\n${clean.slice(-half)}`;
+}
+
 async function collectFailedSandboxDiagnostics(name) {
   const sections = [];
   const logs = await runFuseOpenShell(
     ["logs", name, "--since", "5m", "--source", "all"],
     { ensure: false, timeout: 15_000 },
   ).catch(() => null);
-  const logText = (logs?.stdout || logs?.stderr || "").trim();
+  const logText = sandboxDiagnosticExcerpt(logs?.stdout || logs?.stderr || "", 4000);
   if (logText) sections.push(`sandbox logs:\n${logText}`);
 
   const health = await runFuseOpenShell(
     ["sandbox", "exec", "-n", name, "--", "openrind-shell-fused", "health"],
     { ensure: false, timeout: 10_000 },
   ).catch(() => null);
-  const healthText = (health?.stdout || health?.stderr || "").trim();
+  const healthText = sandboxDiagnosticExcerpt(health?.stdout || health?.stderr || "", 2000);
   if (healthText) sections.push(`FUSE health:\n${healthText}`);
   return sections.join("\n\n");
 }
@@ -898,7 +908,7 @@ async function existingFuseSandboxIsWritable(name, agent) {
   return parseJson(result.stdout)?.state === "writable";
 }
 
-function streamCreate({ script, env, databaseUrl, timeoutMs, onProgress }) {
+function streamCreate({ script, env, databaseUrl, timeoutMs }) {
   return new Promise((resolve, reject) => {
     const child = wslSpawn(
       ["-d", DISTRO_NAME, "--", "bash", "-lc", script],
@@ -906,20 +916,12 @@ function streamCreate({ script, env, databaseUrl, timeoutMs, onProgress }) {
     );
     let stdout = "";
     let stderr = "";
-    let pending = "";
     let finished = false;
 
     const add = (target, chunk) => {
       const text = decodeWslOutput(chunk);
       if (target === "stdout") stdout = (stdout + text).slice(-MAX_CAPTURE_BYTES);
       else stderr = (stderr + text).slice(-MAX_CAPTURE_BYTES);
-      pending += text;
-      const lines = pending.split(/\r?\n/);
-      pending = lines.pop() ?? "";
-      for (const line of lines) {
-        const clean = line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
-        if (clean) onProgress?.({ phase: "create", message: clean });
-      }
     };
     child.stdout.on("data", (chunk) => add("stdout", chunk));
     child.stderr.on("data", (chunk) => add("stderr", chunk));
@@ -946,7 +948,6 @@ function streamCreate({ script, env, databaseUrl, timeoutMs, onProgress }) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (pending.trim()) onProgress?.({ phase: "create", message: pending.trim() });
       resolve({ exitCode, stdout, stderr });
     });
     child.stdin.end(databaseUrl);
@@ -1093,7 +1094,6 @@ async function provisionOpenrindShellSandbox(options) {
       env: buildFuseWslEnv(),
       databaseUrl,
       timeoutMs: options.createTimeoutMs ?? 5 * 60_000,
-      onProgress,
     });
     if (result.exitCode === 0) break;
     const combined = `${result.stderr}\n${result.stdout}`;
@@ -1114,8 +1114,12 @@ async function provisionOpenrindShellSandbox(options) {
   if (result.exitCode !== 0) {
     const diagnostics = await collectFailedSandboxDiagnostics(name);
     await deleteIfPresent(name).catch(() => {});
+    const details = sandboxDiagnosticExcerpt([
+      (result.stderr || result.stdout).trim(),
+      diagnostics,
+    ].filter(Boolean).join("\n\n"), 8000);
     throw new Error(
-      `OpenShell FUSE sandbox creation failed (exit ${result.exitCode}): ${(result.stderr || result.stdout).trim() || "no diagnostics"}${diagnostics ? `\n\n${diagnostics}` : ""}`,
+      `OpenShell FUSE sandbox creation failed (exit ${result.exitCode}).${details ? `\n${details}` : ""}`,
     );
   }
 

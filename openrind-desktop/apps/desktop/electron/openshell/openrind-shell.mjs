@@ -174,7 +174,7 @@ export async function issueHaloopSandboxKey({
       "content-type": "application/json",
       authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ sandbox: name, expires_at: expiresAt }),
+    body: JSON.stringify({ name, expires_at: expiresAt }),
     signal: AbortSignal.timeout(15_000),
   });
   const text = await response.text().catch(() => "");

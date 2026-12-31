@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 
 import { DISTRO_NAME, distroExists, wslRun } from "./wsl.mjs";
+import { buildFuseWslEnv } from "./fuse-runtime.mjs";
 
 /**
  * @typedef {("ready"|"degraded"|"missing"|"unsupported")} DoctorStatus
@@ -582,27 +583,14 @@ async function checkOrphans() {
 async function checkOpenShellGateway() {
   try {
     let json = await wslRun(
-      ["-d", DISTRO_NAME, "--", "openshell", "status", "--json"],
-      { timeout: 10_000, user: "banker" },
+      [
+        "-d", DISTRO_NAME, "--user", "banker", "--",
+        "/opt/openrind-desktop/fuse-runtime/openshell",
+        "--gateway-endpoint", "https://127.0.0.1:18770",
+        "status", "--json",
+      ],
+      { env: buildFuseWslEnv(), timeout: 10_000 },
     );
-
-    // Auto-heal if "No gateway configured" is detected
-    const outputText = `${json.stdout}\n${json.stderr}`;
-    if (/No gateway configured/i.test(outputText) || /No gateways found/i.test(outputText)) {
-      await wslRun(
-        ["-d", DISTRO_NAME, "--", "/opt/openrind-desktop/fuse-runtime/openshell", "gateway", "add", "http://127.0.0.1:18770", "--local", "--name", "openshell"],
-        { timeout: 10_000, user: "banker" },
-      ).catch(() => {});
-      await wslRun(
-        ["-d", DISTRO_NAME, "--", "/opt/openrind-desktop/fuse-runtime/openshell", "gateway", "select", "openshell"],
-        { timeout: 10_000, user: "banker" },
-      ).catch(() => {});
-
-      json = await wslRun(
-        ["-d", DISTRO_NAME, "--", "openshell", "status", "--json"],
-        { timeout: 10_000, user: "banker" },
-      ).catch(() => json);
-    }
 
     if (json.exitCode === 0) {
       const parsed = parseJsonSafely(json.stdout);
@@ -637,27 +625,15 @@ async function checkOpenShellGateway() {
     const flagDropped = /unexpected argument|unknown|unrecognized/i.test(errorBlob);
     if (flagDropped) {
       let plain = await wslRun(
-        ["-d", DISTRO_NAME, "--", "openshell", "status"],
-        { timeout: 10_000, user: "banker" },
+        [
+          "-d", DISTRO_NAME, "--user", "banker", "--",
+          "/opt/openrind-desktop/fuse-runtime/openshell",
+          "--gateway-endpoint", "https://127.0.0.1:18770",
+          "status",
+        ],
+        { env: buildFuseWslEnv(), timeout: 10_000 },
       );
       if (plain.exitCode === 0) {
-        if (/No gateway configured/i.test(plain.stdout)) {
-          await wslRun(
-            ["-d", DISTRO_NAME, "--", "/opt/openrind-desktop/fuse-runtime/openshell", "gateway", "add", "http://127.0.0.1:18770", "--local", "--name", "openshell"],
-            { timeout: 10_000, user: "banker" },
-          ).catch(() => {});
-          await wslRun(
-            ["-d", DISTRO_NAME, "--", "/opt/openrind-desktop/fuse-runtime/openshell", "gateway", "select", "openshell"],
-            { timeout: 10_000, user: "banker" },
-          ).catch(() => {});
-          const retry = await wslRun(
-            ["-d", DISTRO_NAME, "--", "openshell", "status"],
-            { timeout: 10_000, user: "banker" },
-          ).catch(() => null);
-          if (retry && retry.exitCode === 0) {
-            return classifyPlainStatus(retry.stdout);
-          }
-        }
         return classifyPlainStatus(plain.stdout);
       }
       const detail =

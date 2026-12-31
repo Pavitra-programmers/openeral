@@ -227,6 +227,15 @@ test("checkOpenShellGateway: gateway Ready → ok", async () => {
   assert.equal(c.state, "ok");
 });
 
+test("checkOpenShellGateway: bypasses stale HTTP registration and supplies mTLS", async () => {
+  process.env.MOCK_WSL_STDOUT = "  Status: Connected\n  Version: 0.0.0\n";
+  const c = await __testing.checkOpenShellGateway();
+  assert.equal(c.state, "ok");
+  const command = readLog(wslLog)[0];
+  assert.match(command, /--gateway-endpoint https:\/\/127\.0\.0\.1:18770 status --json/);
+  assert.doesNotMatch(command, /gateway add http:\/\/127\.0\.0\.1:18770/);
+});
+
 test("checkOpenShellGateway: state-level ok shorthand → ok", async () => {
   process.env.MOCK_WSL_STDOUT = JSON.stringify({ state: "ok" });
   const c = await __testing.checkOpenShellGateway();

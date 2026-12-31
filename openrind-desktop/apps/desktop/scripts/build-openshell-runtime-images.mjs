@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const DISTRO_NAME = "openrind-desktop-openshell";
 const FUSE_IMAGE = "openrind-shell-fuse:local";
-const FUSE_CONTRACT = "fuse-haloop-required-v29-browser-client";
+const FUSE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys";
 const BROWSER_POD_IMAGE_E2E = "openrind-browser-pod:e2e";
 const BROWSER_POD_IMAGE_LATEST = "openrind-browser-pod:latest";
 const CHROMIUM_VERSION = process.env.CHROMIUM_VERSION?.trim() || "154.0.8037.92-1~deb12u1";

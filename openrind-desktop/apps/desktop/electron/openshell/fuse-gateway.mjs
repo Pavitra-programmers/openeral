@@ -21,9 +21,9 @@ const RUNTIME_NAMES = ["openshell", "openshell-gateway", "openshell-sandbox"];
 const RUNTIME_DIR = "/opt/openrind-desktop/fuse-runtime";
 const STATE_DIR = "/var/lib/openrind-desktop/fuse-gateway";
 const CLIENT_DIR = "/home/banker/.config/openrind-desktop/fuse-gateway";
-const CLI_MTLS_DIR = "/home/banker/.config/openshell/gateways/https___127.0.0.1_18770/mtls";
+const CLI_MTLS_DIR = "/home/banker/.config/openshell/gateways/openshell/mtls";
 const SERVICE_USER = "openrind-gw";
-const CONFIG_VERSION = "mtls-unprivileged-v5";
+const CONFIG_VERSION = "mtls-unprivileged-v6";
 const SERVICE_NAME = "openrind-desktop-fuse-gateway.service";
 const SERVICE_PATH = `/etc/systemd/system/${SERVICE_NAME}`;
 
@@ -263,6 +263,23 @@ async function gatewayInfo(runtime, endpoint) {
   };
 }
 
+export async function registerManagedFuseGatewayRegistration() {
+  const common = ["-d", DISTRO_NAME, "--user", "banker", "--", `${RUNTIME_DIR}/openshell`];
+  const options = { env: buildFuseWslEnv(), timeout: 15_000 };
+  await wslRun([...common, "gateway", "remove", "openshell"], options).catch(() => {});
+  const added = await wslRun(
+    [...common, "gateway", "add", MANAGED_FUSE_GATEWAY_ENDPOINT, "--local", "--name", "openshell"],
+    options,
+  );
+  if (added.exitCode !== 0) {
+    throw new Error(`Could not register the managed OpenShell gateway: ${(added.stderr || added.stdout).trim()}`);
+  }
+  const selected = await wslRun([...common, "gateway", "select", "openshell"], options);
+  if (selected.exitCode !== 0) {
+    throw new Error(`Could not select the managed OpenShell gateway: ${(selected.stderr || selected.stdout).trim()}`);
+  }
+}
+
 async function provisionManagedGateway(runtime) {
   const sourceId = runtimeId(runtime);
   const source = Object.fromEntries(
@@ -336,13 +353,17 @@ async function provisionManagedGateway(runtime) {
     "chmod 660 /var/run/docker.sock 2>/dev/null || true",
     "systemctl daemon-reload 2>/dev/null || true",
     `systemctl enable ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
-    `systemctl restart ${shellQuote(SERVICE_NAME)} 2>/dev/null || systemctl start ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
-    `gateway_state="$(systemctl show ${shellQuote(SERVICE_NAME)} --property ActiveState --value 2>/dev/null || true)"`,
-    `if [ "$gateway_state" != active ] && [ "$gateway_state" != activating ] && ! (exec 3<>/dev/tcp/127.0.0.1/18770) 2>/dev/null; then`,
-    `  su -s /bin/bash ${SERVICE_USER} -c 'OPENSHELL_TLS_CERT=${STATE_DIR}/tls/server/tls.crt OPENSHELL_TLS_KEY=${STATE_DIR}/tls/server/tls.key OPENSHELL_TLS_CLIENT_CA=${STATE_DIR}/tls/ca.crt OPENSHELL_ENABLE_MTLS_AUTH=true nohup ${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml --db-url sqlite:${STATE_DIR}/gateway.db?mode=rwc >${STATE_DIR}/gateway.log 2>&1 &'`,
-    `  disown -a 2>/dev/null || true`,
-    `fi`,
-    "sleep 1",
+    `systemctl stop ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
+    `pkill -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' 2>/dev/null || true`,
+    `for attempt in {1..50}; do`,
+    `  pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null || break`,
+    "  sleep 0.1",
+    "done",
+    `if pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null; then`,
+    "  echo 'The previous managed OpenShell gateway did not stop.' >&2",
+    "  exit 1",
+    "fi",
+    `systemctl start ${shellQuote(SERVICE_NAME)}`,
     `if [ -f ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} ]; then`,
     `  OPENSHELL_TLS_CA=${CLIENT_DIR}/ca.crt OPENSHELL_TLS_CERT=${CLIENT_DIR}/tls.crt OPENSHELL_TLS_KEY=${CLIENT_DIR}/tls.key ${RUNTIME_DIR}/openshell --gateway-endpoint https://127.0.0.1:18770 provider profile import --file ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} 2>/dev/null || true`,
     `fi`,
@@ -382,8 +403,8 @@ async function waitForGateway(runtime, endpoint) {
  * separate from the stock `openshell-gateway.service`, so the compatibility
  * runtime remains untouched.
  */
-/** @param {{ onProgress?: (progress: {phase: string, message: string}) => void, force?: boolean }} options */
-export async function ensureManagedFuseGateway({ onProgress, force = false } = {}) {
+/** @param {{ onProgress?: (progress: {phase: string, message: string}) => void, force?: boolean, reuseHealthy?: boolean }} options */
+export async function ensureManagedFuseGateway({ onProgress, force = false, reuseHealthy = false } = {}) {
   if (force) {
     startupPromise = null;
   }
@@ -404,6 +425,7 @@ export async function ensureManagedFuseGateway({ onProgress, force = false } = {
       if (!force) {
         const existing = await gatewayInfo(runtime, endpoint);
         if (existing.exitCode === 0) {
+          if (reuseHealthy) return { endpoint, reused: true };
           const sourceId = runtimeId(runtime);
           const checkInstall = await wslRun(
             ["-d", DISTRO_NAME, "--user", "root", "--", "sh", "-c", `printf '%s|' "$(cat ${RUNTIME_DIR}/source-id 2>/dev/null)"; cat ${STATE_DIR}/config-version 2>/dev/null || true`],
@@ -415,7 +437,10 @@ export async function ensureManagedFuseGateway({ onProgress, force = false } = {
         }
       }
 
-      if (upToDate) return { endpoint, reused: true };
+      if (upToDate) {
+        await registerManagedFuseGatewayRegistration();
+        return { endpoint, reused: true };
+      }
 
       onProgress?.({
         phase: "gateway",
@@ -423,6 +448,7 @@ export async function ensureManagedFuseGateway({ onProgress, force = false } = {
       });
       await provisionManagedGateway(runtime);
       await waitForGateway(runtime, endpoint);
+      await registerManagedFuseGatewayRegistration();
       return { endpoint, reused: false };
     })().finally(() => {
       startupPromise = null;

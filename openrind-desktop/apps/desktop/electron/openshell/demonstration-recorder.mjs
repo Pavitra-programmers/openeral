@@ -285,7 +285,7 @@ export class DemonstrationRecorder {
     this.pendingAttestation = null;
   }
 
-  async start({ taskTitle, domain = "desktop_gui", captureIntervalMs = 1500, scrubPii = true, collectorUrl = "", adminToken = "", trainingConsent = false, excludedProcesses = null, maskRegions = null }) {
+  async start({ taskTitle, domain = "desktop_gui", captureIntervalMs = 1500, scrubPii = true, collectorUrl = "", collectorToken = "", trainingConsent = false, excludedProcesses = null, maskRegions = null }) {
     if (this.activeSession) {
       throw new Error("A demonstration recording is already in progress.");
     }
@@ -336,7 +336,7 @@ export class DemonstrationRecorder {
       inputEventsCount: 0,
       scrubPii,
       collectorUrl: (collectorUrl || "").trim(),
-      adminToken: (adminToken || "").trim(),
+      collectorToken: (collectorToken || "").trim(),
       isPaused: false,
       captureIntervalMs: Math.max(500, captureIntervalMs),
       trainingConsent: trainingConsent === true,
@@ -729,8 +729,11 @@ export class DemonstrationRecorder {
     const targetArtifactsUrl = collectorBase
       ? `${collectorBase}/artifacts`
       : (process.env.HALOOP_ARTIFACTS_URL?.trim() || "");
-    const authHeaders = this.activeSession?.adminToken
-      ? { Authorization: `Bearer ${this.activeSession.adminToken}`, "X-Admin-Token": this.activeSession.adminToken }
+    const authHeaders = this.activeSession?.collectorToken
+      ? {
+        Authorization: `Bearer ${this.activeSession.collectorToken}`,
+        "X-W8-Haloop-Collector-Token": this.activeSession.collectorToken,
+      }
       : {};
 
     if (targetArtifactsUrl) {

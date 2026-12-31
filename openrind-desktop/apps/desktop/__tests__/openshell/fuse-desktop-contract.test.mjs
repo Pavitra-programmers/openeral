@@ -16,9 +16,9 @@ test("desktop image and runtime share the current PTY bridge contract", async ()
     source("Dockerfile.openrind-shell"),
     source("openrind-desktop/apps/desktop/electron/openshell/fuse-sandbox.mjs"),
   ]);
-  assert.match(dockerfile, /fuse-haloop-required-v29-browser-client/);
+  assert.match(dockerfile, /fuse-haloop-required-v30-sandbox-keys/);
   assert.match(dockerfile, /openrind-pty-bridge\.py/);
-  assert.match(sandbox, /IMAGE_CONTRACT = "fuse-haloop-required-v29-browser-client"/);
+  assert.match(sandbox, /IMAGE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys"/);
 });
 
 test("developer image builder targets the dedicated WSL daemon and validates FUSE runtime contracts", async () => {
@@ -28,7 +28,7 @@ test("developer image builder targets the dedicated WSL daemon and validates FUS
   ]);
   assert.match(builder, /openrind-desktop-openshell/);
   assert.match(builder, /openrind-shell-fuse:local/);
-  assert.match(builder, /fuse-haloop-required-v29-browser-client/);
+  assert.match(builder, /fuse-haloop-required-v30-sandbox-keys/);
   assert.match(builder, /"docker",\s*"build"/);
   assert.match(builder, /"docker",\s*"image",\s*"inspect"/);
   assert.match(
@@ -741,6 +741,13 @@ test("collector configuration is explicit and authenticated independently from t
   assert.match(environment, /statusKey: "haloopCollectorUrl"/);
   assert.match(environment, /statusKey: "w8CollectorToken"/);
   assert.doesNotMatch(environment, /OPENRIND_GATEWAY_API_KEY/);
+  const collectorFetch = main.slice(
+    main.indexOf('case "openrindFetchCollector"'),
+    main.indexOf('case "tracesScan"'),
+  );
+  assert.match(collectorFetch, /Authorization: `Bearer \$\{collectorToken\}`/);
+  assert.doesNotMatch(collectorFetch, /w8AdminToken|X-Admin-Token/);
+  assert.match(collectorFetch, /await res\.text\(\)/);
 });
 
 
@@ -765,8 +772,11 @@ test("Openrind security boundaries use sandbox keys, scoped policies, and authen
   assert.match(gateway, /guest_tls_cert = /);
   assert.match(gateway, /guest_tls_key = /);
   assert.match(gateway, /DNS:host\.openshell\.internal/);
-  assert.match(gateway, /CLI_MTLS_DIR = "\/home\/banker\/\.config\/openshell\/gateways\/https___127\.0\.0\.1_18770\/mtls"/);
-  assert.match(gateway, /gateway_state.*!= activating/);
+  assert.match(gateway, /CLI_MTLS_DIR = "\/home\/banker\/\.config\/openshell\/gateways\/openshell\/mtls"/);
+  assert.match(gateway, /pkill -f '\^\$\{RUNTIME_DIR\}\/openshell-gateway/);
+  assert.match(gateway, /pgrep -f '\^\$\{RUNTIME_DIR\}\/openshell-gateway/);
+  assert.match(gateway, /gateway", "add", MANAGED_FUSE_GATEWAY_ENDPOINT/);
+  assert.doesNotMatch(gateway, /nohup \$\{RUNTIME_DIR\}\/openshell-gateway/);
   assert.doesNotMatch(gateway, /User=root|chmod 666|chmod 777/);
   assert.match(runtime, /sandbox@sha256:[0-9a-f]{64}/);
   assert.doesNotMatch(sandbox, /policy", "set", "--global"|POST:\/\*\*|GET:\/\*\*/);
@@ -779,4 +789,25 @@ test("Openrind security boundaries use sandbox keys, scoped policies, and authen
   assert.doesNotMatch(proxy, /fallbackModels|models: fallbackModels|process\.env\.ADMIN_TOKEN/);
   assert.match(environment, /label: "Your key"/);
   assert.doesNotMatch(environment, /statusKey: "w8AdminToken"|statusKey: "w8CaptureProducerToken"/);
+});
+
+test("sandbox polling reuses a healthy gateway and launch errors keep diagnostics collapsed", async () => {
+  const [gateway, management, sandbox, terminal] = await Promise.all([
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-gateway.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-management.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-sandbox.mjs"),
+    source("openrind-desktop/apps/app/src/react-app/domains/session/surface/openrind-shell-terminal.tsx"),
+  ]);
+  assert.match(management, /ensureManagedFuseGateway\(\{ reuseHealthy: true \}\)/);
+  assert.match(gateway, /if \(reuseHealthy\) return \{ endpoint, reused: true \}/);
+  const streamCreate = sandbox.slice(
+    sandbox.indexOf("function streamCreate"),
+    sandbox.indexOf("async function provisionOpenrindShellSandbox"),
+  );
+  assert.doesNotMatch(streamCreate, /onProgress|pending/);
+  assert.match(sandbox, /sandboxDiagnosticExcerpt/);
+  assert.match(terminal, /Sandbox creation was interrupted\./);
+  assert.match(terminal, /<details className=/);
+  assert.match(terminal, /Technical details/);
+  assert.match(terminal, /technicalDetails\.slice\(0, 8000\)/);
 });

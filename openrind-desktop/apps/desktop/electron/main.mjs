@@ -2398,37 +2398,6 @@ async function handleDesktopInvoke(event, command, ...args) {
       try {
         await ensureDistroRunning();
         await ensureManagedFuseGateway({ force: true });
-        await wslRun(
-          [
-            "-d",
-            OPENSHELL_DISTRO_NAME,
-            "--user",
-            "banker",
-            "--",
-            "/opt/openrind-desktop/fuse-runtime/openshell",
-            "gateway",
-            "add",
-            "http://127.0.0.1:18770",
-            "--local",
-            "--name",
-            "openshell",
-          ],
-          { timeout: 10_000 },
-        ).catch(() => {});
-        await wslRun(
-          [
-            "-d",
-            OPENSHELL_DISTRO_NAME,
-            "--user",
-            "banker",
-            "--",
-            "/opt/openrind-desktop/fuse-runtime/openshell",
-            "gateway",
-            "select",
-            "openshell",
-          ],
-          { timeout: 10_000 },
-        ).catch(() => {});
         return {
           ok: true,
           recoveredVia: "openrind-desktop-fuse-gateway",
@@ -3851,15 +3820,17 @@ async function handleDesktopInvoke(event, command, ...args) {
         throw new Error("Collector URL is not configured. Please enter your collector URL in Observability or Environment settings.");
       }
       const fullUrl = `${targetBase}${endpointPath.startsWith("/") ? "" : "/"}${endpointPath}`;
-      const adminToken = (await openrindCredentials.getCredential("w8AdminToken").catch(() => null)) || process.env.ADMIN_TOKEN?.trim() || "";
       const collectorToken = await resolveW8CollectorToken();
       try {
-        const headers = {
-          ...(adminToken ? { Authorization: `Bearer ${adminToken}`, "X-Admin-Token": adminToken } : {}),
-          ...(collectorToken ? { "X-W8-Haloop-Collector-Token": collectorToken } : {}),
-        };
+        const headers = collectorToken ? {
+          Authorization: `Bearer ${collectorToken}`,
+          "X-W8-Haloop-Collector-Token": collectorToken,
+        } : {};
         const res = await fetch(fullUrl, { headers, signal: AbortSignal.timeout(60000) });
-        if (!res.ok) throw new Error(`Collector ${endpointPath} returned HTTP ${res.status}`);
+        if (!res.ok) {
+          const detail = (await res.text().catch(() => "")).slice(0, 300);
+          throw new Error(`Collector ${endpointPath} returned HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+        }
         return await res.json();
       } catch (err) {
         const detail = (err && typeof err === "object" && "cause" in err && err.cause)
@@ -3994,12 +3965,11 @@ async function handleDesktopInvoke(event, command, ...args) {
               throw new Error("No Haloop collector URL is configured.");
             }
             const failures = [];
-            const adminToken = (await openrindCredentials.getCredential("w8AdminToken").catch(() => null)) || process.env.ADMIN_TOKEN?.trim() || "";
             const collectorToken = await resolveW8CollectorToken();
-            const adminHeaders = {
-              ...(adminToken ? { Authorization: `Bearer ${adminToken}`, "X-Admin-Token": adminToken } : {}),
-              ...(collectorToken ? { "X-W8-Haloop-Collector-Token": collectorToken } : {}),
-            };
+            const personHeaders = collectorToken ? {
+              Authorization: `Bearer ${collectorToken}`,
+              "X-W8-Haloop-Collector-Token": collectorToken,
+            } : {};
             // /internal/capture/* accepts a person key, its sandbox child, or
             // a registered producer token; admin credentials are not required.
             const producerToken = (await openrindCredentials.getCredential("w8CaptureProducerToken").catch(() => null)) || process.env.HALOOP_CAPTURE_PRODUCER_TOKEN?.trim() || collectorToken || "";
@@ -4066,7 +4036,7 @@ async function handleDesktopInvoke(event, command, ...args) {
               try {
                 const res = await fetch(targetSpansUrl, {
                   method: "POST",
-                  headers: { "content-type": "application/json", ...adminHeaders },
+                  headers: { "content-type": "application/json", ...personHeaders },
                   body: JSON.stringify(spansBatch),
                 });
                 if (!res.ok) await logHttpFailure("Spans POST rejected", res);
@@ -4119,7 +4089,7 @@ async function handleDesktopInvoke(event, command, ...args) {
                   const b64 = item.buffer ? item.buffer.toString("base64") : "";
                   const res = await fetch(targetArtifactsUrl, {
                     method: "POST",
-                    headers: { "content-type": "application/json", ...adminHeaders },
+                    headers: { "content-type": "application/json", ...personHeaders },
                     body: JSON.stringify({
                       artifact_id: item.originalName || hash,
                       sha256: hash,
@@ -4141,12 +4111,12 @@ async function handleDesktopInvoke(event, command, ...args) {
         });
       }
       const collectorUrl = await resolveHaloopCollectorUrl();
-      const adminToken = (await openrindCredentials.getCredential("w8AdminToken").catch(() => null)) || process.env.ADMIN_TOKEN?.trim() || "";
+      const collectorToken = await resolveW8CollectorToken();
 
       const result = await demonstrationRecorder.start({
         ...opts,
         collectorUrl,
-        adminToken,
+        collectorToken,
       });
       mainWindow?.webContents.send("demonstration-status-change", {
         recording: true,

@@ -62,8 +62,10 @@ test("sandbox keys are issued host-side with an expiry and person authentication
   });
   assert.equal(request.url, "https://collector.example.com/v1/collector/keys/sandbox");
   assert.equal(request.options.headers.authorization, "Bearer w8c_person-secret");
-  assert.equal(JSON.parse(request.options.body).sandbox, "sandbox-a");
-  assert.ok(Date.parse(JSON.parse(request.options.body).expires_at) > Date.now());
+  const body = JSON.parse(request.options.body);
+  assert.equal(body.name, "sandbox-a");
+  assert.equal("sandbox" in body, false);
+  assert.ok(Date.parse(body.expires_at) > Date.now());
   assert.equal(result.token, "w8c_sandbox-secret");
   assert.equal(result.id, "key-1");
 });

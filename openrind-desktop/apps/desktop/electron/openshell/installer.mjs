@@ -452,7 +452,6 @@ async function bringUpGateway({ onProgress, signal }) {
 
   try {
     await ensureManagedFuseGateway({ onProgress, force: true });
-    await registerLocalGateway({ signal, onProgress });
     return;
   } catch (err) {
     console.warn("[installer] ensureManagedFuseGateway failed:", err);

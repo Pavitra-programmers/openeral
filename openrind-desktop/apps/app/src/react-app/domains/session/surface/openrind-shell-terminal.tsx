@@ -2040,6 +2040,8 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
   // Sandbox reached the "error" phase (Docker container failed to start,
   // setup.sh crashed, etc.). The sandbox must be deleted and recreated.
   const sandboxErrorState = /is in error state/i.test(props.message);
+  const sandboxCreationFailed =
+    /OpenShell FUSE sandbox creation failed|client_loop: send disconnect|h2 protocol error/i.test(props.message);
   const missingDatabase = /DATABASE_URL is not configured/i.test(props.message);
   const missingApiKey = /ANTHROPIC_API_KEY (?:is not configured|is required by Haloop)/i.test(
     props.message,
@@ -2052,7 +2054,7 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
   const needsDeleteAndRecreate = stuckProvisioning || sandboxErrorState;
 
   let title = "Could not start Openrind Shell session.";
-  let detail = props.message;
+  let detail = "The launch stopped before the agent could connect. Retry, or open the technical details for diagnostics.";
   if (stuckProvisioning) {
     title = "Sandbox is stuck in Provisioning.";
     detail =
@@ -2064,6 +2066,11 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
     detail =
       "The sandbox container failed to start or encountered a fatal error during setup. " +
       'Click "Delete & start fresh" to delete the broken sandbox and create a new one.';
+  } else if (sandboxCreationFailed) {
+    title = "Sandbox creation was interrupted.";
+    detail =
+      "OpenShell stopped while preparing the sandbox. Retry the launch. " +
+      "If the problem continues, open Settings → Sandbox and restart the gateway.";
   } else if (missingDatabase) {
     title = "DATABASE_URL is not configured.";
     detail =
@@ -2076,7 +2083,8 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
       "Open Settings → Environment → Sandbox credentials and paste your Anthropic API key.";
   } else if (haloopUnavailable) {
     title = "Haloop inference edge is unavailable.";
-    detail = `${props.message} Openrind Shell will not bypass Haloop; resolve the reported edge or port problem, then retry.`;
+    detail =
+      "Openrind Shell could not reach the configured Haloop service. Check the gateway and collector settings, then retry.";
   } else if (gatewayUnresponsive) {
     title = "OpenShell gateway is not responding.";
     detail =
@@ -2089,19 +2097,28 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
       "Docker, OpenShell CLI, or gateway is missing or unhealthy.";
   }
 
+  const technicalDetails = props.message
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
+    .trim();
+
   return (
-    <div className="max-w-lg space-y-4 rounded-2xl border border-red-7/40 bg-red-2/20 p-5">
+    <div className="w-full max-w-lg space-y-4 rounded-2xl border border-red-7/40 bg-red-2/20 p-5">
       <div className="flex items-center gap-2 text-red-12">
         <AlertTriangle size={16} />
         <span className="text-sm font-medium">{title}</span>
       </div>
-      <div className="text-sm text-gray-11">{detail}</div>
-      {!credentialIssue && !needsDeleteAndRecreate ? (
-        <div className="font-mono text-xs text-red-12 break-words">
-          {props.message}
-        </div>
+      <div className="text-sm leading-6 text-gray-11">{detail}</div>
+      {!credentialIssue && !needsDeleteAndRecreate && technicalDetails ? (
+        <details className="overflow-hidden rounded-lg border border-dls-border bg-gray-1/40">
+          <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-gray-10 hover:text-gray-12">
+            Technical details
+          </summary>
+          <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-all border-t border-dls-border px-3 py-2 font-mono text-[10px] leading-4 text-red-11">
+            {technicalDetails.slice(0, 8000)}
+          </pre>
+        </details>
       ) : null}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {needsDeleteAndRecreate && props.onDeleteAndReconnect ? (
           <Button variant="primary" onClick={props.onDeleteAndReconnect}>
             <RotateCcw size={14} className="mr-1.5" />
@@ -2117,7 +2134,7 @@ function BootstrapErrorCard(props: BootstrapErrorCardProps) {
             Open Settings → Environment
           </Button>
         ) : null}
-        {(openshellUnready || gatewayUnresponsive) && props.onOpenSettings ? (
+        {(openshellUnready || gatewayUnresponsive || sandboxCreationFailed) && props.onOpenSettings ? (
           <Button
             variant="primary"
             onClick={() => props.onOpenSettings?.("sandbox")}
