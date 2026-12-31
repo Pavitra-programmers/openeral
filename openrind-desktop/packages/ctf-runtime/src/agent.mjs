@@ -437,9 +437,10 @@ async function submit({ endpoint, token, runId, flag }) {
 // this file because the live OpenShell e2e uploads agent.mjs standalone.
 //
 // Configuration (env): collector URL from OPENRIND_CTF_COLLECTOR_URL /
-// HALOOP_COLLECTOR_URL / W8_COLLECTOR_URL; producer token from
-// W8_CAPTURE_PRODUCER_TOKEN /
-// HALOOP_CAPTURE_TOKEN / ADMIN_TOKEN; project from OPENRIND_CTF_PROJECT /
+// HALOOP_COLLECTOR_URL / W8_COLLECTOR_URL; authentication from W8_SANDBOX_KEY /
+// W8_COLLECTOR_TOKEN / W8_CAPTURE_PRODUCER_TOKEN / HALOOP_CAPTURE_TOKEN, with
+// ADMIN_TOKEN retained only for legacy service configurations; project from
+// OPENRIND_CTF_PROJECT /
 // OPENRIND_CAPTURE_PROJECT, else the per-run `<ctf-name-date-time>` folder.
 
 const CAPTURE_SCHEMA_VERSION = 1;
@@ -450,8 +451,8 @@ const SPAN_BATCH_SIZE = 50;
 function captureConfig(env = process.env, runName = null) {
   const collectorUrl = (env.OPENRIND_CTF_COLLECTOR_URL || env.HALOOP_COLLECTOR_URL || env.W8_COLLECTOR_URL || '')
     .trim().replace(/\/+$/, '');
-  const token = (env.W8_CAPTURE_PRODUCER_TOKEN || env.HALOOP_CAPTURE_TOKEN || env.ADMIN_TOKEN || '').trim();
-  const collectorToken = (env.W8_COLLECTOR_TOKEN || '').trim();
+  const token = (env.W8_SANDBOX_KEY || env.W8_COLLECTOR_TOKEN || env.W8_CAPTURE_PRODUCER_TOKEN || env.HALOOP_CAPTURE_TOKEN || env.ADMIN_TOKEN || '').trim();
+  const collectorToken = (env.W8_SANDBOX_KEY || env.W8_COLLECTOR_TOKEN || '').trim();
   const project = (env.OPENRIND_CTF_PROJECT || env.OPENRIND_CAPTURE_PROJECT || runName || 'openrind-ctf').trim();
   return { collectorUrl, token, collectorToken, project, enabled: Boolean(collectorUrl && token) };
 }

@@ -42,6 +42,7 @@ except ImportError as exc:
 
 DEFAULT_COLLECTOR_URL = os.environ.get("HALOOP_COLLECTOR_URL", "")
 DEFAULT_ADMIN_TOKEN = os.environ.get("BYOH_ADMIN_TOKEN", "")
+DEFAULT_ACCESS_KEY = os.environ.get("W8_COLLECTOR_TOKEN", "") or os.environ.get("OPENRIND_PERSON_KEY", "")
 
 
 def get_default_download_dir() -> pathlib.Path:
@@ -82,8 +83,9 @@ def fetch_bytes(url: str, headers: dict[str, str] | None = None) -> tuple[int, b
         return 0, None, None
 
 
-def list_projects(collector_url: str) -> list[str]:
-    status, projects = fetch_json(f"{collector_url.rstrip('/')}/projects")
+def list_projects(collector_url: str, access_key: str = "") -> list[str]:
+    headers = {"Authorization": f"Bearer {access_key}"} if access_key else {}
+    status, projects = fetch_json(f"{collector_url.rstrip('/')}/projects", headers=headers)
     if status == 200 and isinstance(projects, list):
         return projects
     return []
@@ -93,6 +95,7 @@ def download_session_bundle(
     project: str,
     collector_url: str = DEFAULT_COLLECTOR_URL,
     admin_token: str = DEFAULT_ADMIN_TOKEN,
+    access_key: str = DEFAULT_ACCESS_KEY,
     output_dir: pathlib.Path | None = None,
     include_harbor: bool = True,
 ) -> pathlib.Path:
@@ -107,13 +110,16 @@ def download_session_bundle(
     # 1. Fetch traces for the project
     traces_url = f"{collector_url}/traces?project={project}&limit=100000"
     print(f"Fetching traces for project '{project}'...")
-    status, spans = fetch_json(traces_url)
+    status, spans = fetch_json(
+        traces_url,
+        headers={"Authorization": f"Bearer {access_key}"} if access_key else {},
+    )
 
     if status != 200 or not isinstance(spans, list):
         raise RuntimeError(f"Failed to fetch traces for project '{project}': {spans}")
 
     if not spans:
-        available = list_projects(collector_url)
+        available = list_projects(collector_url, access_key)
         raise ValueError(
             f"No traces found for project '{project}'.\n"
             f"Available projects: {', '.join(available[:15])}{'...' if len(available) > 15 else ''}"
@@ -212,6 +218,11 @@ def main() -> None:
         help="Admin Bearer token for BYOH rollouts authentication.",
     )
     parser.add_argument(
+        "--access-key",
+        default=DEFAULT_ACCESS_KEY,
+        help="Person key for authenticated project and trace reads (or W8_COLLECTOR_TOKEN).",
+    )
+    parser.add_argument(
         "-o", "--output-dir",
         default=None,
         help="Directory to save the session bundle. Defaults to user's Downloads folder.",
@@ -230,7 +241,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.list_projects:
-        projects = list_projects(args.collector_url)
+        projects = list_projects(args.collector_url, args.access_key)
         print(f"Found {len(projects)} projects on {args.collector_url}:\n")
         for p in projects:
             print(f"  - {p}")
@@ -241,6 +252,7 @@ def main() -> None:
         project=args.project,
         collector_url=args.collector_url,
         admin_token=args.admin_token,
+        access_key=args.access_key,
         output_dir=out_dir,
         include_harbor=not args.no_harbor,
     )

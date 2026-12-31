@@ -138,12 +138,13 @@ export async function setCredential(key, value) {
   if (key === "haloopGatewayUrl" || key === "haloopCollectorUrl") {
     try {
       const url = new URL(plaintext);
-      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) {
+      const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname);
+      if (!/^https?:$/.test(url.protocol) || (url.protocol !== "https:" && !loopback) || url.username || url.password || url.search || url.hash) {
         throw new Error("unsupported URL");
       }
       plaintext = plaintext.replace(/\/+$/, "");
     } catch {
-      throw new Error(`${key} must be an HTTP(S) base URL without credentials, query parameters, or fragments.`);
+      throw new Error(`${key} must be an HTTP(S) base URL without credentials, query parameters, or fragments; HTTPS is required except on loopback.`);
     }
   }
   if (!plaintext) {

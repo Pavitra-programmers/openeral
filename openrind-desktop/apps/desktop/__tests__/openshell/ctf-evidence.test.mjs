@@ -116,6 +116,9 @@ test("emitCtfRunEvidence uploads all traces, screenshots, spans, and events unde
     const llmSpan = received.spans.find((s) => s.kind === "LLM");
     assert.equal(JSON.parse(llmSpan.attributes["llm.input_messages"])[0].content, "Solve.");
     const stepSpan = received.spans.find((s) => s.name.includes("browser.snapshot"));
+    assert.equal(stepSpan.parent_span_id, llmSpan.span_id);
+    assert.equal(stepSpan.attributes["openrind.call_id"], llmSpan.attributes["openrind.call_id"]);
+    assert.ok(stepSpan.attributes["openrind.tool_step_id"]);
     assert.ok(stepSpan.attributes["screenshot.artifact_id"].startsWith("screenshot-"));
 
     assert.equal(received.events[0].project, runName);
@@ -286,4 +289,6 @@ test("collector config uses explicit URLs and never derives a port from the gate
   }, { adminToken: "test-token" });
   assert.equal(railway.collectorUrl, "https://collector-production.example.com");
   assert.equal(railway.collectorToken, "collector-token");
+  assert.equal(railway.token, "collector-token");
+  assert.equal(railway.enabled, true);
 });

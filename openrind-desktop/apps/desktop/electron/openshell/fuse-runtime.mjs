@@ -17,10 +17,11 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(MODULE_DIR, "../../../../../");
 const SOURCE_CHECKOUT = existsSync(path.join(REPOSITORY_ROOT, "Dockerfile.openrind-shell"));
 
+export const FUSE_PACKAGED_IMAGE =
+  "ghcr.io/pavitra-programmers/openeral/sandbox@sha256:98bdfb30e2a65c7cf169594b22f878ea3b94cd139ae24098f1ffa5637ac35a1e";
+
 export const FUSE_CANDIDATE_IMAGES = [
-  "ghcr.io/pavitra-programmers/openeral/sandbox:fuse",
-  "ghcr.io/pavitra-programmers/openrind-shell/sandbox:fuse",
-  "ghcr.io/openrind/openrind-shell/sandbox:fuse",
+  FUSE_PACKAGED_IMAGE,
   "openrind-shell-fuse:local",
 ];
 
@@ -49,7 +50,7 @@ export function resolveFuseRuntimeConfig(env = process.env) {
     "/opt/openrind-desktop/fuse-runtime/openshell";
   const gatewayEndpoint =
     env.OPENSHELL_GATEWAY_ENDPOINT?.trim() ||
-    "http://127.0.0.1:18770";
+    "https://127.0.0.1:18770";
   return { bin, gatewayEndpoint };
 }
 
@@ -67,6 +68,9 @@ export function buildFuseWslEnv(extra = {}, env = process.env) {
     ...existing,
     "OPENSHELL_BIN",
     "OPENSHELL_GATEWAY_ENDPOINT",
+    "OPENSHELL_TLS_CA",
+    "OPENSHELL_TLS_CERT",
+    "OPENSHELL_TLS_KEY",
     ...Object.keys(extra),
   ]);
   return {

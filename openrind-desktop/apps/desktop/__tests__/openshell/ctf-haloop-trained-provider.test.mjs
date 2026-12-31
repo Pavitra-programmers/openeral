@@ -24,6 +24,9 @@ const ENV_KEYS = [
   "HALOOP_GATEWAY_URL",
   "W8_GATEWAY_URL",
   "W8_ADMIN_TOKEN",
+  "W8_BYOH_ADMIN_TOKEN",
+  "W8_OPSD_ADMIN_TOKEN",
+  "W8_COLLECTOR_TOKEN",
   "W8_CAPTURE_PRODUCER_TOKEN",
   "ADMIN_TOKEN",
   "OPENROUTER_API_KEY",
@@ -49,20 +52,21 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
 });
 
-test("tinkerApiKey is no longer a client credential and haloop-trained uses Haloop admin settings", async () => {
+test("haloop-trained prefers the person key over legacy admin and producer settings", async () => {
   await assert.rejects(() => setCredential("tinkerApiKey", "tml-should-not-be-accepted"), /Unknown Openrind Shell credential key/);
 
   await setCredential("haloopGatewayUrl", "http://127.0.0.1:18787");
   await setCredential("haloopCollectorUrl", "http://127.0.0.1:18888");
-  await setCredential("w8AdminToken", "w8-admin-secret");
-  process.env.W8_CAPTURE_PRODUCER_TOKEN = "producer-token-must-not-be-used-for-admin-api";
+  await setCredential("w8CollectorToken", "w8c_person-secret");
+  await setCredential("w8AdminToken", "stale-admin-secret");
+  process.env.W8_CAPTURE_PRODUCER_TOKEN = "producer-token-must-not-override-person";
 
   const info = await getCtfApiKeyInfo({ provider: "haloop-trained" });
   assert.equal(info.provider, "haloop-trained");
   assert.equal(info.isHaloopTrained, true);
   assert.equal(info.isAnthropic, false);
   assert.equal(info.baseUrl, "http://127.0.0.1:18888");
-  assert.equal(info.apiKey, "w8-admin-secret");
+  assert.equal(info.apiKey, "w8c_person-secret");
 });
 
 test("parseOpsdModelRunId accepts only opsd/<training_run_id> identifiers", () => {
@@ -72,7 +76,7 @@ test("parseOpsdModelRunId accepts only opsd/<training_run_id> identifiers", () =
   assert.equal(parseOpsdModelRunId("Qwen/Qwen3.5-9B"), null);
 });
 
-test("listOpsdModels and callLlmInference talk to the collector with the Haloop admin token", async () => {
+test("listOpsdModels and callLlmInference authenticate with the person key", async () => {
   const received = [];
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -126,7 +130,8 @@ test("listOpsdModels and callLlmInference talk to the collector with the Haloop 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   process.env.OPENRIND_CTF_COLLECTOR_URL = `http://127.0.0.1:${port}`;
-  process.env.W8_ADMIN_TOKEN = "collector-admin-token";
+  process.env.W8_COLLECTOR_TOKEN = "w8c_collector-person-token";
+  process.env.W8_ADMIN_TOKEN = "stale-collector-admin-token";
 
   try {
     const service = createCtfService();
@@ -153,8 +158,8 @@ test("listOpsdModels and callLlmInference talk to the collector with the Haloop 
     assert.match(action.value, /\/api\/login/);
 
     assert.equal(received.length, 2);
-    assert.equal(received[0].auth, "Bearer collector-admin-token");
-    assert.equal(received[1].auth, "Bearer collector-admin-token");
+    assert.equal(received[0].auth, "Bearer w8c_collector-person-token");
+    assert.equal(received[1].auth, "Bearer w8c_collector-person-token");
     assert.equal(received[1].body.model, `opsd/${RUN_ID}`);
     assert.equal("reasoning_effort" in received[1].body, false);
     assert.equal(JSON.stringify(received[1].body).includes("tinker://"), false);

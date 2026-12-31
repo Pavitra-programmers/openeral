@@ -985,22 +985,8 @@ export class DemonstrationRecorder {
 
       const finalActionCount = records.filter((r) => r.kind === "human_action").length;
 
-      // Immediately notify the main window UI that recording has ended
+      // The main process sends the final status after collector upload finishes.
       const mainWindow = this.getMainWindow?.();
-      try {
-        mainWindow?.webContents?.send("demonstration-status-change", {
-          recording: false,
-          session: null,
-          result: {
-            success: true,
-            projectId: session.projectId || "demonstration",
-            taskTitle: session.taskTitle || "Task",
-            framesCount: session.framesCount || 0,
-            actionsCount: finalActionCount,
-            transmitted: true,
-          },
-        });
-      } catch {}
 
       // Immediately close floating widget and restore main window so the user is never kept waiting
       if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
@@ -1016,8 +1002,9 @@ export class DemonstrationRecorder {
         mainWindow.focus?.();
       }
 
-      // Post records to collector in the background
+      // Upload records before reporting the final collector-backed status.
       let transmitted = false;
+      let transmissionError = null;
       if (this.postCollectorEvents) {
         try {
           await this.postCollectorEvents({
@@ -1029,8 +1016,11 @@ export class DemonstrationRecorder {
           });
           transmitted = true;
         } catch (err) {
+          transmissionError = err instanceof Error ? err.message : String(err);
           console.warn("[DemonstrationRecorder] Failed to stream events to Haloop:", err);
         }
+      } else {
+        transmissionError = "No collector upload handler is configured.";
       }
 
       // Context for the end-of-session user attestation (outcome.observed).
@@ -1053,7 +1043,7 @@ export class DemonstrationRecorder {
       };
 
       this.lastCompletedResult = {
-        success: true,
+        success: transmitted,
         projectId: session.projectId,
         taskTitle: session.taskTitle,
         runId: session.runId,
@@ -1062,6 +1052,7 @@ export class DemonstrationRecorder {
         framesCount: session.framesCount,
         actionsCount: finalActionCount,
         transmitted,
+        error: transmissionError,
         recordsCount: records.length,
         receipt: sealResult?.receipt || null,
       };

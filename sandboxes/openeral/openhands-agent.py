@@ -15,7 +15,7 @@ import uuid
 WORKSPACE = Path('/sandbox/work')
 
 
-AUTHORIZED_GATEWAY_HOSTS = ('host.openshell.internal', '127.0.0.1', 'localhost', '136.112.93.84', '136.123.45.67')
+AUTHORIZED_GATEWAY_HOSTS = ('host.openshell.internal', '127.0.0.1', 'localhost')
 
 
 def normalize_gateway_url(url_str):
@@ -68,7 +68,10 @@ def install_session_transport(context, base_url=None):
     try:
         target_port = parsed_base.port
     except ValueError:
-        target_port = 8787
+        target_port = None
+    if target_port is None:
+        target_port = 443 if parsed_base.scheme == 'https' else 80
+    base_path = parsed_base.path.rstrip('/')
 
     authorized_hosts = set(AUTHORIZED_GATEWAY_HOSTS)
     if target_host:
@@ -87,11 +90,9 @@ def install_session_transport(context, base_url=None):
                 url.host in authorized_hosts
                 and (not target_host or url.host == target_host)
             )
-            port_match = (
-                url.port == (target_port or 8787)
-                or (target_port is None and url.port in (8787, 80, 443))
-            )
-            path_match = url.path in ('/v1/messages', '/v1/messages/count_tokens', '/v1/chat/completions', '/chat/completions')
+            request_port = url.port or (443 if url.scheme == 'https' else 80)
+            port_match = request_port == target_port
+            path_match = url.path in tuple(f'{base_path}{suffix}' for suffix in ('/v1/messages', '/v1/messages/count_tokens', '/v1/chat/completions', '/chat/completions', '/v1/responses'))
             if host_match and port_match and path_match:
                 request.headers['x-openrind-haloop-session'] = context
                 runtime_env = {}
@@ -139,48 +140,38 @@ def install_session_transport(context, base_url=None):
                     provider = 'openai'
                     auth_key = openai_key
 
-                admin_token = (
-                    os.environ.get('ADMIN_TOKEN')
-                    or os.environ.get('W8_BYOH_ADMIN_TOKEN')
-                    or ''
-                )
                 collector_url = os.environ.get('HALOOP_COLLECTOR_URL') or ''
                 project_name = (
-                    os.environ.get('OPENRIND_SHELL_WORKSPACE_ID')
-                    or os.environ.get('WORKSPACE_ID')
+                    os.environ.get('OPENRIND_SANDBOX_NAME')
                     or os.environ.get('OPENRIND_SHELL_SANDBOX_NAME')
-                    or os.environ.get('OPENRIND_SANDBOX_NAME')
                     or ''
                 ).strip()
-                if not project_name and Path('/var/lib/openrind-shell/runtime/workspace-id').is_file():
-                    try:
-                        project_name = Path('/var/lib/openrind-shell/runtime/workspace-id').read_text().strip()
-                    except Exception:
-                        pass
                 if not project_name and Path('/var/lib/openrind-shell/runtime/sandbox-name').is_file():
                     try:
                         project_name = Path('/var/lib/openrind-shell/runtime/sandbox-name').read_text().strip()
                     except Exception:
                         pass
-                project_name = re.sub(r'^or-', '', project_name) or 'default'
+                project_name = project_name or 'default'
+                session_id = os.environ.get('OPENRIND_HALOOP_SESSION_ID') or hashlib.sha256(context.encode()).hexdigest()[:32]
 
                 request.headers['x-w8-haloop-provider'] = provider
-                request.headers['x-w8-haloop-admin-token'] = admin_token
-                request.headers['x-w8-haloop-metadata'] = json.dumps({'project': project_name, 'session_id': context})
+                request.headers['x-w8-haloop-metadata'] = json.dumps({
+                    'project': project_name,
+                    'session_id': session_id,
+                    'trace_id': session_id,
+                    'request_id': uuid.uuid4().hex,
+                })
                 request.headers['x-w8-haloop-config'] = json.dumps({
                     'input_guardrails': [{'halo.mark': {'collectorURL': collector_url}, 'async': False, 'deny': False}],
                     'output_guardrails': [{'halo.export': {'collectorURL': collector_url, 'defaultProject': project_name}, 'async': False, 'deny': False}],
                 })
                 
                 if auth_key:
-                    request.headers['authorization'] = auth_key if auth_key.startswith('Bearer ') else f"Bearer {auth_key}"
+                    sandbox_key = (os.environ.get('W8_SANDBOX_KEY') or runtime_env.get('W8_SANDBOX_KEY') or '').strip()
+                    bearer_key = sandbox_key or auth_key
+                    request.headers['authorization'] = bearer_key if bearer_key.startswith('Bearer ') else f"Bearer {bearer_key}"
                     request.headers['x-api-key'] = auth_key
                     request.headers['x-w8-haloop-api-key'] = auth_key
-                return True
-            elif 'openrouter.ai' in getattr(url, 'host', ''):
-                openrouter_key = os.environ.get('OPENROUTER_API_KEY') or ''
-                if openrouter_key and not openrouter_key.startswith('openshell:resolve:env:'):
-                    request.headers['authorization'] = f"Bearer {openrouter_key}"
                 return True
         return False
 

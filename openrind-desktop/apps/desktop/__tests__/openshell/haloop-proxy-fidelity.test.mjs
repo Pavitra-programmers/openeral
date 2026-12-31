@@ -140,6 +140,7 @@ test('openrouter conversion forwards client temperature, top_p, stop, and exact 
       max_tokens: 17, // should NOT be clamped to 4096
       temperature: 0.25,
       top_p: 0.85,
+      thinking: { type: 'enabled', budget_tokens: 11 },
       stop_sequences: ['Human:', 'END'],
       messages: [{ role: 'user', content: 'Say hello' }],
     };
@@ -149,9 +150,12 @@ test('openrouter conversion forwards client temperature, top_p, stop, and exact 
 
     // Verify upstream received exact client generation parameters
     assert.ok(receivedUpstreamBody);
+    assert.equal(receivedUpstreamBody.model, 'client-requested-alias');
+    assert.equal(Object.hasOwn(receivedUpstreamBody, 'models'), false);
     assert.equal(receivedUpstreamBody.max_tokens, 17);
     assert.equal(receivedUpstreamBody.temperature, 0.25);
     assert.equal(receivedUpstreamBody.top_p, 0.85);
+    assert.deepEqual(receivedUpstreamBody.thinking, { type: 'enabled', budget_tokens: 11 });
     assert.deepEqual(receivedUpstreamBody.stop, ['Human:', 'END']);
 
     // Verify response preserves provider-reported model and exact usage
@@ -534,6 +538,78 @@ test('model capture uses the explicit collector URL and preserves project metada
   } finally {
     if (previousCollector === undefined) delete process.env.HALOOP_COLLECTOR_URL;
     else process.env.HALOOP_COLLECTOR_URL = previousCollector;
+    await proxy.close();
+    await upstream.close();
+  }
+});
+
+
+test('Responses API preserves native request bytes, images, reasoning, and sandbox authentication', async () => {
+  let upstreamRequest = null;
+  const nativeResponse = { id: 'resp-native', model: 'gpt-5.5', output: [], status: 'completed' };
+  const upstream = await startMockUpstream((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      upstreamRequest = {
+        url: req.url,
+        headers: req.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      };
+      res.writeHead(200, { 'content-type': 'application/json', 'x-w8-haloop-capture': 'on' });
+      res.end(JSON.stringify(nativeResponse));
+    });
+  });
+  const proxy = await startProxy({
+    targetBase: `${upstream.url}/proxy`,
+    provider: 'openai',
+    openAiKey: 'openshell:resolve:env:OPENAI_API_KEY',
+  });
+  const previousSandboxKey = process.env.W8_SANDBOX_KEY;
+  process.env.W8_SANDBOX_KEY = 'w8c_sandbox-child';
+  const request = {
+    model: 'gpt-5.5',
+    input: [{
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAEC' }],
+    }],
+    reasoning: { effort: 'high' },
+  };
+  try {
+    const res = await postJson(proxy.url, '/v1/responses', request);
+    assert.equal(res.statusCode, 200);
+    assert.equal(upstreamRequest.url, '/proxy/v1/responses');
+    assert.deepEqual(JSON.parse(upstreamRequest.body), request);
+    assert.deepEqual(res.body, nativeResponse);
+    assert.equal(upstreamRequest.headers.authorization, 'Bearer w8c_sandbox-child');
+    assert.equal(upstreamRequest.headers['x-w8-haloop-api-key'], 'openshell:resolve:env:OPENAI_API_KEY');
+    assert.equal(res.headers['x-w8-haloop-capture'], 'on');
+  } finally {
+    if (previousSandboxKey === undefined) delete process.env.W8_SANDBOX_KEY;
+    else process.env.W8_SANDBOX_KEY = previousSandboxKey;
+    await proxy.close();
+    await upstream.close();
+  }
+});
+
+test('count_tokens is answered locally without an upstream model call', async () => {
+  let upstreamCalls = 0;
+  const upstream = await startMockUpstream((req, res) => {
+    upstreamCalls++;
+    res.writeHead(500);
+    res.end();
+  });
+  const proxy = await startProxy({ targetBase: upstream.url });
+  try {
+    const res = await postJson(proxy.url, '/v1/messages/count_tokens', {
+      model: 'claude-sonnet-4-6',
+      messages: [{ role: 'user', content: 'Count these tokens without a paid model call.' }],
+    });
+    assert.equal(res.statusCode, 200);
+    assert.ok(res.body.input_tokens > 0);
+    assert.equal(upstreamCalls, 0);
+  } finally {
     await proxy.close();
     await upstream.close();
   }

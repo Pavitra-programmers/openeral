@@ -742,3 +742,41 @@ test("collector configuration is explicit and authenticated independently from t
   assert.match(environment, /statusKey: "w8CollectorToken"/);
   assert.doesNotMatch(environment, /OPENRIND_GATEWAY_API_KEY/);
 });
+
+
+test("Openrind security boundaries use sandbox keys, scoped policies, and authenticated unprivileged WSL", async () => {
+  const [gateway, runtime, sandbox, facade, proxy, policy, orchestratorPolicy, environment] = await Promise.all([
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-gateway.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-runtime.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-sandbox.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/openrind-shell.mjs"),
+    source("sandboxes/openeral/haloop-agent-proxy.mjs"),
+    source("sandboxes/openeral/policy.yaml"),
+    source("openrind-desktop/apps/orchestrator/policies/fuse-sandbox-policy.yaml"),
+    source("openrind-desktop/apps/app/src/react-app/domains/settings/pages/environment-view.tsx"),
+  ]);
+  assert.match(gateway, /User=openrind-gw/);
+  assert.match(gateway, /SupplementaryGroups=docker/);
+  assert.match(gateway, /usermod -a -G docker banker/);
+  assert.match(gateway, /allow_unauthenticated_users = false/);
+  assert.match(gateway, /OPENSHELL_ENABLE_MTLS_AUTH=true/);
+  assert.match(gateway, /grpc_endpoint = "https:\/\/host\.openshell\.internal:18770"/);
+  assert.match(gateway, /guest_tls_ca = /);
+  assert.match(gateway, /guest_tls_cert = /);
+  assert.match(gateway, /guest_tls_key = /);
+  assert.match(gateway, /DNS:host\.openshell\.internal/);
+  assert.match(gateway, /CLI_MTLS_DIR = "\/home\/banker\/\.config\/openshell\/gateways\/https___127\.0\.0\.1_18770\/mtls"/);
+  assert.match(gateway, /gateway_state.*!= activating/);
+  assert.doesNotMatch(gateway, /User=root|chmod 666|chmod 777/);
+  assert.match(runtime, /sandbox@sha256:[0-9a-f]{64}/);
+  assert.doesNotMatch(sandbox, /policy", "set", "--global"|POST:\/\*\*|GET:\/\*\*/);
+  for (const content of [policy, orchestratorPolicy]) {
+    assert.doesNotMatch(content, /136\.112|136\.123|openrouter\.ai|api\.openai\.com/);
+    assert.match(content, /path: "\/internal\/capture\/tool-output"/);
+  }
+  assert.doesNotMatch(facade, /export (?:OPENROUTER_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY|ADMIN_TOKEN|W8_ADMIN_TOKEN|W8_BYOH_ADMIN_TOKEN)=/);
+  assert.match(facade, /export W8_SANDBOX_KEY=/);
+  assert.doesNotMatch(proxy, /fallbackModels|models: fallbackModels|process\.env\.ADMIN_TOKEN/);
+  assert.match(environment, /label: "Your key"/);
+  assert.doesNotMatch(environment, /statusKey: "w8AdminToken"|statusKey: "w8CaptureProducerToken"/);
+});

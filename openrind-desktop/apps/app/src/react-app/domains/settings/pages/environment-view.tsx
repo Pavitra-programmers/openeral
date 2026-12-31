@@ -87,8 +87,8 @@ const PREDEFINED_CREDENTIALS: PredefinedCredentialDef[] = [
     envVarName: "HALOOP_GATEWAY_URL",
     label: "HALOOP_GATEWAY_URL / W8_GATEWAY_URL",
     description:
-      "Gateway proxy edge URL for w8-haloop (e.g. http://<your-server-ip>:8787). Leave blank until configured.",
-    placeholder: "http://<gateway-host>:8787",
+      "Public gateway URL for w8-haloop. HTTPS is required except for loopback development URLs.",
+    placeholder: "https://gateway.example.com",
   },
   {
     statusKey: "haloopCollectorUrl",
@@ -96,31 +96,15 @@ const PREDEFINED_CREDENTIALS: PredefinedCredentialDef[] = [
     label: "HALOOP_COLLECTOR_URL / W8_COLLECTOR_URL",
     description:
       "Collector URL for traces, metrics, artifacts, and evidence. Enter the full collector URL; Desktop does not derive it from the gateway or change its port.",
-    placeholder: "https://collector.example.com or http://<collector-host>:8788",
-  },
-  {
-    statusKey: "w8AdminToken",
-    envVarName: "ADMIN_TOKEN",
-    label: "ADMIN_TOKEN / W8_ADMIN_TOKEN",
-    description:
-      "Admin authorization token for w8-haloop BYOH rollouts, trace publishing, and secure project operations.",
-    placeholder: "admin-token-...",
+    placeholder: "https://collector.example.com or http://127.0.0.1:8788",
   },
   {
     statusKey: "w8CollectorToken",
     envVarName: "W8_COLLECTOR_TOKEN",
-    label: "W8_COLLECTOR_TOKEN",
+    label: "Your key",
     description:
-      "Collector access token sent as X-W8-Haloop-Collector-Token for Observability and direct collector reads. Required when the collector enables collector-token authentication.",
-    placeholder: "collector-token-...",
-  },
-  {
-    statusKey: "w8CaptureProducerToken",
-    envVarName: "HALOOP_CAPTURE_PRODUCER_TOKEN",
-    label: "HALOOP_CAPTURE_PRODUCER_TOKEN",
-    description:
-      "Producer bearer token for the w8-haloop capture evidence API (/internal/capture/events). Must match a registered producer in W8_CAPTURE_PRODUCERS_JSON on the collector. Used for task demonstration evidence; separate from the admin token.",
-    placeholder: "producer-token-...",
+      "Your personal w8-haloop key. Desktop keeps it encrypted and uses it to issue an expiring send-only key for each sandbox.",
+    placeholder: "w8c_...",
   },
   {
     statusKey: "elevenLabsApiKey",
@@ -362,8 +346,6 @@ export function EnvironmentView(props: EnvironmentViewProps) {
       targetStatusKey = "haloopGatewayUrl";
     } else if (upperKey === "W8_COLLECTOR_URL" || upperKey === "COLLECTOR_URL" || upperKey === "HALOOP_COLLECTOR_URL") {
       targetStatusKey = "haloopCollectorUrl";
-    } else if (upperKey === "W8_ADMIN_TOKEN" || upperKey === "W8_BYOH_ADMIN_TOKEN" || upperKey === "ADMIN_TOKEN") {
-      targetStatusKey = "w8AdminToken";
     } else {
       const matchedPredefined = PREDEFINED_CREDENTIALS.find(
         (p) => p.envVarName.toUpperCase() === upperKey,

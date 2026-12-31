@@ -368,7 +368,11 @@ export function resolveWorkspaceCaptureConfig(env: NodeJS.ProcessEnv = process.e
   const collectorUrl = (env.HALOOP_COLLECTOR_URL || env.W8_COLLECTOR_URL || '').trim().replace(/\/+$/, '');
   const token = (env.W8_CAPTURE_PRODUCER_TOKEN || env.HALOOP_CAPTURE_TOKEN || env.ADMIN_TOKEN || '').trim();
   const collectorToken = (env.W8_COLLECTOR_TOKEN || '').trim();
-  const project = (env.OPENRIND_CAPTURE_PROJECT || 'openrind-shell').trim();
+  const project = (
+    env.OPENRIND_SANDBOX_NAME ||
+    env.OPENRIND_SHELL_SANDBOX_NAME ||
+    'default'
+  ).trim();
   return { collectorUrl, token, collectorToken, project, enabled: Boolean(collectorUrl && token) };
 }
 
@@ -389,7 +393,7 @@ export async function emitWorkspacePatch(options: {
   const fetcher = options.fetchImpl ?? fetch;
   const patch = diff.patchText;
   const sha256 = sha256Hex(patch);
-  const artifactId = sanitizeIdentifier(`ws-patch-${options.sessionId}`, `ws-patch-${Date.now()}`);
+  const artifactId = sanitizeIdentifier(`ws-patch-${options.sessionId}-${sha256.slice(0, 16)}`, `ws-patch-${sha256.slice(0, 16)}`);
 
   const upload = await fetcher(`${options.collectorUrl}/artifacts`, {
     method: 'POST',
@@ -417,7 +421,7 @@ export async function emitWorkspacePatch(options: {
       schema_version: 1,
       project: options.project,
       session_id: options.sessionId,
-      event_id: sanitizeIdentifier(`evt-${options.sessionId}-workspace-patch`, `evt-${Date.now()}-ws`),
+      event_id: sanitizeIdentifier(`evt-${options.sessionId}-workspace-patch-${sha256.slice(0, 16)}`, `evt-ws-${sha256.slice(0, 16)}`),
       occurred_at: new Date().toISOString(),
       producer_version: 'openrind-shell-workspace-manifest/1.0.0',
       data: {

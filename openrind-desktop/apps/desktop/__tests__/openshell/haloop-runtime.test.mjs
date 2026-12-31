@@ -20,6 +20,7 @@ import {
   buildHaloopCaptureIdentity,
   buildHaloopProfilesDocument,
   buildTrustedHaloopAppSpan,
+  checkRemoteHaloopHealth,
   createHaloopRuntimeManager,
   issueHaloopConversationContext,
   resolveHaloopImageConfig,
@@ -1621,4 +1622,32 @@ test("integration revocation withdraws all Haloop identities and managed runtime
     calls.map(({ args }) => args.join(" ")).join("\n"),
     /orh_v1_|sk-ant-/,
   );
+});
+
+
+test("remote health checks both services and the person key", async () => {
+  const requests = [];
+  const fetchImpl = async (url, options = {}) => {
+    requests.push({ url, options });
+    return { ok: true, status: 200 };
+  };
+  assert.deepEqual(await checkRemoteHaloopHealth({
+    gatewayUrl: "https://gateway.example.com",
+    collectorUrl: "https://collector.example.com",
+    personKey: "w8c_person",
+    fetchImpl,
+  }), { gatewayHealth: "healthy", collectorHealth: "healthy", keyHealth: "valid" });
+  assert.deepEqual(requests.map(({ url }) => url), [
+    "https://gateway.example.com/healthz",
+    "https://collector.example.com/healthz",
+    "https://collector.example.com/v1/collector/keys/self",
+  ]);
+  assert.equal(requests[2].options.headers.authorization, "Bearer w8c_person");
+
+  await assert.rejects(checkRemoteHaloopHealth({
+    gatewayUrl: "https://gateway.example.com",
+    collectorUrl: "https://collector.example.com",
+    personKey: "w8c_person",
+    fetchImpl: async (url) => ({ ok: !url.endsWith("/keys/self"), status: url.endsWith("/keys/self") ? 401 : 200 }),
+  }), /key check HTTP 401/);
 });

@@ -10,16 +10,20 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { shellQuote } from "./fuse-runtime.mjs";
+import { buildFuseWslEnv, shellQuote } from "./fuse-runtime.mjs";
 import { DISTRO_NAME, ensureDistroRunning, toWslPath, wslRun } from "./wsl.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export const MANAGED_FUSE_GATEWAY_ENDPOINT = "http://127.0.0.1:18770";
+export const MANAGED_FUSE_GATEWAY_ENDPOINT = "https://127.0.0.1:18770";
 
 const RUNTIME_NAMES = ["openshell", "openshell-gateway", "openshell-sandbox"];
 const RUNTIME_DIR = "/opt/openrind-desktop/fuse-runtime";
-const STATE_DIR = "/home/banker/.local/state/openrind-desktop/fuse-gateway";
+const STATE_DIR = "/var/lib/openrind-desktop/fuse-gateway";
+const CLIENT_DIR = "/home/banker/.config/openrind-desktop/fuse-gateway";
+const CLI_MTLS_DIR = "/home/banker/.config/openshell/gateways/https___127.0.0.1_18770/mtls";
+const SERVICE_USER = "openrind-gw";
+const CONFIG_VERSION = "mtls-unprivileged-v5";
 const SERVICE_NAME = "openrind-desktop-fuse-gateway.service";
 const SERVICE_PATH = `/etc/systemd/system/${SERVICE_NAME}`;
 
@@ -162,6 +166,9 @@ function resolvedEndpoint() {
 function activateRuntime(runtime, endpoint) {
   process.env.OPENSHELL_BIN = "/opt/openrind-desktop/fuse-runtime/openshell";
   process.env.OPENSHELL_GATEWAY_ENDPOINT = endpoint;
+  process.env.OPENSHELL_TLS_CA = `${CLIENT_DIR}/ca.crt`;
+  process.env.OPENSHELL_TLS_CERT = `${CLIENT_DIR}/tls.crt`;
+  process.env.OPENSHELL_TLS_KEY = `${CLIENT_DIR}/tls.key`;
 }
 
 function gatewayToml(runtime) {
@@ -172,10 +179,10 @@ version = 1
 bind_address = "127.0.0.1:18770"
 log_level = "info"
 compute_drivers = ["docker"]
-disable_tls = true
+disable_tls = false
 
 [openshell.gateway.auth]
-allow_unauthenticated_users = true
+allow_unauthenticated_users = false
 
 [openshell.gateway.gateway_jwt]
 signing_key_path = "${STATE_DIR}/jwt/signing.pem"
@@ -188,7 +195,10 @@ ttl_secs = 0
 default_image = "openrind-shell-fuse:local"
 image_pull_policy = "Never"
 sandbox_namespace = "openrind-desktop-fuse"
-grpc_endpoint = "http://host.openshell.internal:18770"
+grpc_endpoint = "https://host.openshell.internal:18770"
+guest_tls_ca = "${STATE_DIR}/tls/ca.crt"
+guest_tls_cert = "${STATE_DIR}/tls/client/tls.crt"
+guest_tls_key = "${STATE_DIR}/tls/client/tls.key"
 supervisor_bin = "/opt/openrind-desktop/fuse-runtime/openshell-sandbox"
 enable_fuse = true
 `;
@@ -201,9 +211,15 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
-Group=root
-Environment=HOME=/home/banker
+User=openrind-gw
+Group=openrind-gw
+SupplementaryGroups=docker
+Environment=HOME=/var/lib/openrind-desktop/fuse-gateway/home
+Environment=OPENSHELL_TLS_CERT=/var/lib/openrind-desktop/fuse-gateway/tls/server/tls.crt
+Environment=OPENSHELL_TLS_KEY=/var/lib/openrind-desktop/fuse-gateway/tls/server/tls.key
+Environment=OPENSHELL_TLS_CLIENT_CA=/var/lib/openrind-desktop/fuse-gateway/tls/ca.crt
+Environment=OPENSHELL_ENABLE_MTLS_AUTH=true
+NoNewPrivileges=true
 ExecStart=${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml --db-url sqlite:${STATE_DIR}/gateway.db?mode=rwc
 Restart=always
 RestartSec=3
@@ -222,7 +238,7 @@ async function gatewayInfo(runtime, endpoint) {
   ].join(" ");
   const result = await wslRun(
     ["-d", DISTRO_NAME, "--", "bash", "-lc", `timeout 8 ${command}`],
-    { timeout: 12_000 },
+    { env: buildFuseWslEnv(), timeout: 12_000 },
   ).catch((error) => ({
     exitCode: -1,
     stdout: "",
@@ -259,8 +275,14 @@ async function provisionManagedGateway(runtime) {
     "if ! dpkg -s libz3-4 >/dev/null 2>&1; then",
     "  (apt-get update && apt-get install -y libz3-4) || true",
     "fi",
+    `getent group docker >/dev/null || groupadd docker`,
+    `id ${SERVICE_USER} >/dev/null 2>&1 || useradd --system --home ${shellQuote(`${STATE_DIR}/home`)} --shell /usr/sbin/nologin ${SERVICE_USER}`,
+    `usermod -a -G docker ${SERVICE_USER}`,
+    `usermod -a -G docker banker`,
     `install -d -m 0755 -o root -g root ${shellQuote(RUNTIME_DIR)}`,
-    `install -d -m 0700 -o banker -g banker ${shellQuote(STATE_DIR)} ${shellQuote(`${STATE_DIR}/jwt`)}`,
+    `install -d -m 0700 -o ${SERVICE_USER} -g ${SERVICE_USER} ${shellQuote(STATE_DIR)} ${shellQuote(`${STATE_DIR}/home`)} ${shellQuote(`${STATE_DIR}/jwt`)} ${shellQuote(`${STATE_DIR}/tls`)} ${shellQuote(`${STATE_DIR}/tls/server`)} ${shellQuote(`${STATE_DIR}/tls/client`)}`,
+    `install -d -m 0700 -o banker -g banker ${shellQuote(CLIENT_DIR)}`,
+    `install -d -m 0700 -o banker -g banker ${shellQuote(CLI_MTLS_DIR)}`,
     "changed=0",
     `if [ -f ${shellQuote(source.openshell)} ] && [ ${shellQuote(source.openshell)} != ${shellQuote(`${RUNTIME_DIR}/openshell`)} ]; then`,
     `  if [ ! -f ${shellQuote(`${RUNTIME_DIR}/source-id`)} ] || ! grep -Fqx ${shellQuote(sourceId)} ${shellQuote(`${RUNTIME_DIR}/source-id`)}; then`,
@@ -271,30 +293,58 @@ async function provisionManagedGateway(runtime) {
     `    changed=1`,
     `  fi`,
     `fi`,
+    `if [ ! -s ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} ]; then`,
+    `  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=openrind-desktop-fuse-ca -keyout ${shellQuote(`${STATE_DIR}/tls/ca.key`)} -out ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} >/dev/null 2>&1`,
+    "fi",
+    `if [ ! -s ${shellQuote(`${STATE_DIR}/tls/server/tls.crt`)} ] || ! openssl x509 -in ${shellQuote(`${STATE_DIR}/tls/server/tls.crt`)} -noout -text 2>/dev/null | grep -q 'IP Address:172.19.0.1'; then`,
+    `  openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout ${shellQuote(`${STATE_DIR}/tls/server/tls.key`)} -out ${shellQuote(`${STATE_DIR}/tls/server/server.csr`)} >/dev/null 2>&1`,
+    `  printf '%s\\n' 'subjectAltName=DNS:localhost,DNS:host.openshell.internal,IP:127.0.0.1,IP:0:0:0:0:0:0:0:1,IP:172.19.0.1' 'extendedKeyUsage=serverAuth' > ${shellQuote(`${STATE_DIR}/tls/server/extensions`)}`,
+    `  openssl x509 -req -days 3650 -in ${shellQuote(`${STATE_DIR}/tls/server/server.csr`)} -CA ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} -CAkey ${shellQuote(`${STATE_DIR}/tls/ca.key`)} -CAcreateserial -extfile ${shellQuote(`${STATE_DIR}/tls/server/extensions`)} -out ${shellQuote(`${STATE_DIR}/tls/server/tls.crt`)} >/dev/null 2>&1`,
+    "fi",
+    `if [ ! -s ${shellQuote(`${STATE_DIR}/tls/client/tls.crt`)} ]; then`,
+    `  openssl req -newkey rsa:2048 -nodes -subj /CN=openrind-desktop-sandbox -keyout ${shellQuote(`${STATE_DIR}/tls/client/tls.key`)} -out ${shellQuote(`${STATE_DIR}/tls/client/client.csr`)} >/dev/null 2>&1`,
+    `  printf '%s\\n' 'extendedKeyUsage=clientAuth' > ${shellQuote(`${STATE_DIR}/tls/client/extensions`)}`,
+    `  openssl x509 -req -days 3650 -in ${shellQuote(`${STATE_DIR}/tls/client/client.csr`)} -CA ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} -CAkey ${shellQuote(`${STATE_DIR}/tls/ca.key`)} -CAcreateserial -extfile ${shellQuote(`${STATE_DIR}/tls/client/extensions`)} -out ${shellQuote(`${STATE_DIR}/tls/client/tls.crt`)} >/dev/null 2>&1`,
+    "fi",
+    `if [ ! -s ${shellQuote(`${CLIENT_DIR}/tls.crt`)} ]; then`,
+    `  openssl req -newkey rsa:2048 -nodes -subj /CN=openrind-desktop-user -keyout ${shellQuote(`${CLIENT_DIR}/tls.key`)} -out ${shellQuote(`${CLIENT_DIR}/client.csr`)} >/dev/null 2>&1`,
+    `  printf '%s\\n' 'extendedKeyUsage=clientAuth' > ${shellQuote(`${CLIENT_DIR}/extensions`)}`,
+    `  openssl x509 -req -days 3650 -in ${shellQuote(`${CLIENT_DIR}/client.csr`)} -CA ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} -CAkey ${shellQuote(`${STATE_DIR}/tls/ca.key`)} -CAcreateserial -extfile ${shellQuote(`${CLIENT_DIR}/extensions`)} -out ${shellQuote(`${CLIENT_DIR}/tls.crt`)} >/dev/null 2>&1`,
+    "fi",
+    `cp ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} ${shellQuote(`${CLIENT_DIR}/ca.crt`)}`,
+    `ln -sf ${shellQuote(`${CLIENT_DIR}/ca.crt`)} ${shellQuote(`${CLI_MTLS_DIR}/ca.crt`)}`,
+    `ln -sf ${shellQuote(`${CLIENT_DIR}/tls.crt`)} ${shellQuote(`${CLI_MTLS_DIR}/tls.crt`)}`,
+    `ln -sf ${shellQuote(`${CLIENT_DIR}/tls.key`)} ${shellQuote(`${CLI_MTLS_DIR}/tls.key`)}`,
+    `chown -R banker:banker ${shellQuote(CLIENT_DIR)}`,
+    `chown -h banker:banker ${shellQuote(`${CLI_MTLS_DIR}/ca.crt`)} ${shellQuote(`${CLI_MTLS_DIR}/tls.crt`)} ${shellQuote(`${CLI_MTLS_DIR}/tls.key`)}`,
+    `chmod 700 ${shellQuote(CLIENT_DIR)}`,
+    `chmod 600 ${shellQuote(`${CLIENT_DIR}/tls.key`)}`,
     `if [ ! -s ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)} ]; then`,
     `  openssl genpkey -algorithm ED25519 -out ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)}`,
     `  openssl pkey -in ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)} -pubout -out ${shellQuote(`${STATE_DIR}/jwt/public.pem`)}`,
     `  printf '%s\\n' 'openrind-desktop-fuse' > ${shellQuote(`${STATE_DIR}/jwt/kid`)}`,
     "fi",
     `printf '%s' ${shellQuote(gatewayToml(runtime))} > ${shellQuote(configPath)}`,
+    `printf '%s' ${shellQuote(CONFIG_VERSION)} > ${shellQuote(`${STATE_DIR}/config-version`)}`,
     `printf '%s' ${shellQuote(systemdUnit())} > ${shellQuote(SERVICE_PATH)}`,
-    `chown -R banker:banker /home/banker/.local ${shellQuote(STATE_DIR)}`,
-    `chmod 777 /home/banker/.local /home/banker/.local/state ${shellQuote(STATE_DIR)}`,
-    `chmod 666 ${shellQuote(`${STATE_DIR}/gateway.db`)}* 2>/dev/null || true`,
-    `chmod 600 ${shellQuote(configPath)} ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)}`,
-    `:> ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
+    `chown -R ${SERVICE_USER}:${SERVICE_USER} ${shellQuote(STATE_DIR)}`,
+    `chmod 700 ${shellQuote(STATE_DIR)}`,
+    `chmod 600 ${shellQuote(configPath)} ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)} ${shellQuote(`${STATE_DIR}/tls/ca.key`)} ${shellQuote(`${STATE_DIR}/tls/server/tls.key`)} ${shellQuote(`${STATE_DIR}/tls/client/tls.key`)}`,
+    `install -m 0600 -o ${SERVICE_USER} -g ${SERVICE_USER} /dev/null ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
     "service docker start 2>/dev/null || systemctl start docker 2>/dev/null || true",
-    "chmod 666 /var/run/docker.sock 2>/dev/null || true",
+    "chown root:docker /var/run/docker.sock 2>/dev/null || true",
+    "chmod 660 /var/run/docker.sock 2>/dev/null || true",
     "systemctl daemon-reload 2>/dev/null || true",
     `systemctl enable ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
-    `if [ "$changed" -eq 1 ]; then systemctl restart ${shellQuote(SERVICE_NAME)} 2>/dev/null || true; else systemctl start ${shellQuote(SERVICE_NAME)} 2>/dev/null || true; fi`,
-    `if ! (exec 3<>/dev/tcp/127.0.0.1/18770) 2>/dev/null; then`,
-    `  su - banker -c 'nohup ${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml --db-url sqlite:${STATE_DIR}/gateway.db?mode=rwc >${STATE_DIR}/gateway.log 2>&1 &'`,
+    `systemctl restart ${shellQuote(SERVICE_NAME)} 2>/dev/null || systemctl start ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
+    `gateway_state="$(systemctl show ${shellQuote(SERVICE_NAME)} --property ActiveState --value 2>/dev/null || true)"`,
+    `if [ "$gateway_state" != active ] && [ "$gateway_state" != activating ] && ! (exec 3<>/dev/tcp/127.0.0.1/18770) 2>/dev/null; then`,
+    `  su -s /bin/bash ${SERVICE_USER} -c 'OPENSHELL_TLS_CERT=${STATE_DIR}/tls/server/tls.crt OPENSHELL_TLS_KEY=${STATE_DIR}/tls/server/tls.key OPENSHELL_TLS_CLIENT_CA=${STATE_DIR}/tls/ca.crt OPENSHELL_ENABLE_MTLS_AUTH=true nohup ${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml --db-url sqlite:${STATE_DIR}/gateway.db?mode=rwc >${STATE_DIR}/gateway.log 2>&1 &'`,
     `  disown -a 2>/dev/null || true`,
     `fi`,
     "sleep 1",
-    `if [ -f ${shellQuote(`${STATE_DIR}/haloop-anthropic.yaml`)} ]; then`,
-    `  ${RUNTIME_DIR}/openshell --gateway-endpoint http://127.0.0.1:18770 provider profile import --file ${shellQuote(`${STATE_DIR}/haloop-anthropic.yaml`)} 2>/dev/null || true`,
+    `if [ -f ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} ]; then`,
+    `  OPENSHELL_TLS_CA=${CLIENT_DIR}/ca.crt OPENSHELL_TLS_CERT=${CLIENT_DIR}/tls.crt OPENSHELL_TLS_KEY=${CLIENT_DIR}/tls.key ${RUNTIME_DIR}/openshell --gateway-endpoint https://127.0.0.1:18770 provider profile import --file ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} 2>/dev/null || true`,
     `fi`,
     "sleep 1",
   ].join("\n");
@@ -356,10 +406,10 @@ export async function ensureManagedFuseGateway({ onProgress, force = false } = {
         if (existing.exitCode === 0) {
           const sourceId = runtimeId(runtime);
           const checkInstall = await wslRun(
-            ["-d", DISTRO_NAME, "--", "sh", "-c", `cat ${RUNTIME_DIR}/source-id 2>/dev/null || true`],
+            ["-d", DISTRO_NAME, "--user", "root", "--", "sh", "-c", `printf '%s|' "$(cat ${RUNTIME_DIR}/source-id 2>/dev/null)"; cat ${STATE_DIR}/config-version 2>/dev/null || true`],
             { timeout: 5000 },
           ).catch(() => null);
-          if (checkInstall && checkInstall.exitCode === 0 && checkInstall.stdout.trim() === sourceId) {
+          if (checkInstall && checkInstall.exitCode === 0 && checkInstall.stdout.trim() === `${sourceId}|${CONFIG_VERSION}`) {
             upToDate = true;
           }
         }

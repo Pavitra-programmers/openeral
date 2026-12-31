@@ -58,6 +58,7 @@ sandboxes/ctf-challenge
 # Sensitive analysis, evaluation logs, and planning documents with credentials
 OVERNIGHT-ANALYSIS.md
 OVERNIGHT-ANALYSIS*.md
+OPENRIND-FIXES.md
 *overnight*
 TASKGEN_DIFFICULTY_PIPELINE_PLAN.md
 TASKGEN*.md

@@ -98,6 +98,8 @@ export function anthropicToOpenAiMessages(body) {
                   type: 'image_url',
                   image_url: { url }
                 });
+              } else {
+                throw new Error(`Unsupported Anthropic image source: ${c.source.type || 'unknown'}`);
               }
             } else if (c.type === 'tool_result') {
               toolResults.push({
@@ -105,6 +107,8 @@ export function anthropicToOpenAiMessages(body) {
                 tool_call_id: c.tool_use_id,
                 content: typeof c.content === 'string' ? c.content : JSON.stringify(c.content ?? ''),
               });
+            } else {
+              throw new Error(`Unsupported Anthropic content block: ${c?.type || 'unknown'}`);
             }
           }
 
@@ -176,17 +180,12 @@ function resolveProjectName() {
   let raw = (
     process.env.OPENRIND_SANDBOX_NAME ||
     process.env.OPENRIND_SHELL_SANDBOX_NAME ||
-    process.env.OPENRIND_SHELL_WORKSPACE_ID ||
-    process.env.WORKSPACE_ID ||
     ''
   ).trim();
   if (!raw && fs.existsSync('/var/lib/openrind-shell/runtime/sandbox-name')) {
     try { raw = fs.readFileSync('/var/lib/openrind-shell/runtime/sandbox-name', 'utf8').trim(); } catch {}
   }
-  if (!raw && fs.existsSync('/var/lib/openrind-shell/runtime/workspace-id')) {
-    try { raw = fs.readFileSync('/var/lib/openrind-shell/runtime/workspace-id', 'utf8').trim(); } catch {}
-  }
-  return raw.replace(/^or-/, '') || 'default';
+  return raw || 'default';
 }
 
 function resolveCollectorUrl() {
@@ -228,9 +227,9 @@ function readRuntimeEnv() {
 // proxy log and never crash the proxy.
 //
 // Configuration: collector URL via HALOOP_COLLECTOR_URL / W8_COLLECTOR_URL;
-// producer token via
-// W8_CAPTURE_PRODUCER_TOKEN / HALOOP_CAPTURE_TOKEN / ADMIN_TOKEN (process env
-// or the runtime env files). Environment identity arrives via
+// producer token via W8_SANDBOX_KEY / W8_CAPTURE_PRODUCER_TOKEN /
+// HALOOP_CAPTURE_TOKEN (process env or the runtime env files).
+// Environment identity arrives via
 // OPENRIND_IMAGE_DIGEST and OPENRIND_WORKSPACE_HASH (set by the launcher and
 // the TypeScript workspace-manifest side respectively).
 
@@ -240,18 +239,18 @@ const MAX_CAPTURE_REQUEST_IDS = 10000;
 
 function resolveProducerToken(runtimeEnv) {
   return (
+    process.env.W8_SANDBOX_KEY ||
+    runtimeEnv.W8_SANDBOX_KEY ||
     process.env.W8_CAPTURE_PRODUCER_TOKEN ||
     process.env.HALOOP_CAPTURE_TOKEN ||
     runtimeEnv.W8_CAPTURE_PRODUCER_TOKEN ||
     runtimeEnv.HALOOP_CAPTURE_TOKEN ||
-    process.env.ADMIN_TOKEN ||
-    process.env.W8_ADMIN_TOKEN ||
-    process.env.W8_BYOH_ADMIN_TOKEN ||
-    runtimeEnv.ADMIN_TOKEN ||
-    runtimeEnv.W8_ADMIN_TOKEN ||
-    runtimeEnv.W8_BYOH_ADMIN_TOKEN ||
     ''
   ).trim();
+}
+
+function resolveSandboxKey(runtimeEnv) {
+  return (process.env.W8_SANDBOX_KEY || runtimeEnv.W8_SANDBOX_KEY || '').trim();
 }
 
 function environmentIdentity(runtimeEnv) {
@@ -261,6 +260,15 @@ function environmentIdentity(runtimeEnv) {
     platform: `${process.platform}/${process.arch}`,
     node_version: process.version,
   };
+}
+
+export function estimateAnthropicInputTokens(body) {
+  const serialized = JSON.stringify({
+    system: body?.system ?? null,
+    messages: body?.messages ?? [],
+    tools: body?.tools ?? [],
+  });
+  return Math.ceil(Buffer.byteLength(serialized, 'utf8') / 4);
 }
 
 export function createHaloopAgentProxy(options = {}) {
@@ -285,7 +293,6 @@ export function createHaloopAgentProxy(options = {}) {
     : (Boolean(openRouterKey) || anthropicKey.startsWith('sk-or-') || (process.env.W8_HALOOP_PROVIDER === 'openrouter'));
   const defaultKey = isOpenRouterKey ? (openRouterKey || anthropicKey) : (anthropicKey || openRouterKey);
   const provider = isOpenRouterKey ? 'openrouter' : (process.env.W8_HALOOP_PROVIDER || 'anthropic');
-  const adminToken = options.adminToken ?? process.env.ADMIN_TOKEN ?? process.env.W8_BYOH_ADMIN_TOKEN ?? '';
   const defaultModel = options.defaultModel || process.env.OPENROUTER_MODEL || process.env.LLM_MODEL || process.env.OPENRIND_SHELL_OPENHANDS_MODEL || 'openrouter/free';
 
   let proxySessionId = (
@@ -306,6 +313,7 @@ export function createHaloopAgentProxy(options = {}) {
   // expected request inventory.
   const capture = {
     requestIds: new Set(),
+    recordedRequestIds: new Set(),
     started: false,
     closed: false,
   };
@@ -321,6 +329,17 @@ export function createHaloopAgentProxy(options = {}) {
     if (id && capture.requestIds.size < MAX_CAPTURE_REQUEST_IDS) {
       capture.requestIds.add(id);
     }
+  }
+
+  function recordCaptureStatus(requestId, headers) {
+    const raw = headers?.['x-w8-haloop-capture'];
+    const status = Array.isArray(raw) ? raw[0] : String(raw || '').trim().toLowerCase();
+    if (status === 'on') {
+      capture.recordedRequestIds.add(requestId);
+    } else if (status === 'off' || status === 'failed') {
+      console.error(`[haloop-proxy] capture ${status} for request ${requestId}`);
+    }
+    return status;
   }
 
   async function postCaptureEvent(cfg, { eventId, data }) {
@@ -400,8 +419,14 @@ export function createHaloopAgentProxy(options = {}) {
         data: {
           type: 'session.closed',
           reason,
-          expected_request_ids: [...capture.requestIds],
-          capture_gaps: capture.started ? [] : ['session start was not recorded'],
+          expected_request_ids: [...capture.recordedRequestIds],
+          expected_event_ids: [...capture.recordedRequestIds],
+          capture_gaps: [
+            ...(capture.started ? [] : ['session start was not recorded']),
+            ...[...capture.requestIds]
+              .filter(id => !capture.recordedRequestIds.has(id))
+              .map(id => `model call was not confirmed recorded: ${id}`),
+          ],
         },
       });
       console.error(`[haloop-proxy] capture: session.closed (${reason}) recorded for session ${proxySessionId}`);
@@ -430,23 +455,10 @@ export function createHaloopAgentProxy(options = {}) {
     const currentTargetUrl = new URL(effectiveBase);
     const currentIsHttps = currentTargetUrl.protocol === 'https:';
     const currentClient = currentIsHttps ? https : http;
-
-    const currentAdminToken = (
-      options.adminToken ||
-      process.env.ADMIN_TOKEN ||
-      process.env.W8_ADMIN_TOKEN ||
-      process.env.W8_BYOH_ADMIN_TOKEN ||
-      runtimeEnv.ADMIN_TOKEN ||
-      runtimeEnv.W8_ADMIN_TOKEN ||
-      runtimeEnv.W8_BYOH_ADMIN_TOKEN ||
-      ''
-    ).trim();
+    const basePath = currentTargetUrl.pathname.replace(/\/+$/, '');
+    const upstreamPath = `${basePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
 
     const headers = { ...reqHeaders, host: currentTargetUrl.host };
-    if (currentAdminToken) {
-      headers['x-admin-token'] = currentAdminToken;
-      headers['x-w8-haloop-admin-token'] = currentAdminToken;
-    }
 
     // When NODE_USE_ENV_PROXY=1 is active (Node 22 built-in proxy agent),
     // client.request automatically tunnels through HTTP_PROXY to currentTargetUrl.hostname:currentTargetUrl.port.
@@ -455,7 +467,7 @@ export function createHaloopAgentProxy(options = {}) {
         protocol: currentTargetUrl.protocol,
         hostname: currentTargetUrl.hostname,
         port: currentTargetUrl.port || (currentIsHttps ? 443 : 80),
-        path: reqPath,
+        path: upstreamPath,
         method: reqMethod,
         headers,
       }, callback);
@@ -463,7 +475,7 @@ export function createHaloopAgentProxy(options = {}) {
 
     // Fallback if NODE_USE_ENV_PROXY is not active and proxyUrl is defined
     if (proxyUrl && currentTargetUrl.protocol === 'http:') {
-      const fullUrl = `${currentTargetUrl.protocol}//${currentTargetUrl.host}${reqPath}`;
+      const fullUrl = `${currentTargetUrl.protocol}//${currentTargetUrl.host}${upstreamPath}`;
       return http.request({
         protocol: proxyUrl.protocol,
         hostname: proxyUrl.hostname,
@@ -478,7 +490,7 @@ export function createHaloopAgentProxy(options = {}) {
       protocol: currentTargetUrl.protocol,
       hostname: currentTargetUrl.hostname,
       port: currentTargetUrl.port || (currentIsHttps ? 443 : 80),
-      path: reqPath,
+      path: upstreamPath,
       method: reqMethod,
       headers,
     }, callback);
@@ -603,15 +615,40 @@ export function createHaloopAgentProxy(options = {}) {
         body = JSON.parse(rawBody.toString('utf8'));
       } catch {}
 
-      const isMessages = req.url === '/v1/messages' || req.url?.startsWith('/v1/messages');
-      const isResponses = req.url === '/v1/responses' || req.url?.startsWith('/v1/responses') || req.url === '/responses';
+      const isMessages = req.url === '/v1/messages' || req.url?.startsWith('/v1/messages?');
+      const isCountTokens = req.url === '/v1/messages/count_tokens' || req.url?.startsWith('/v1/messages/count_tokens?');
+      const isResponses = req.url === '/v1/responses' || req.url?.startsWith('/v1/responses?') || req.url === '/responses';
       const isStream = Boolean(body?.stream);
+
+      if (isCountTokens && req.method === 'POST' && body) {
+        const responseBody = JSON.stringify({ input_tokens: estimateAnthropicInputTokens(body) });
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(responseBody),
+          'x-w8-haloop-capture': 'off',
+        });
+        res.end(responseBody);
+        return;
+      }
 
       const openRouterKey = (options.openRouterKey || process.env.OPENROUTER_API_KEY || runtimeEnv.OPENROUTER_API_KEY || '').trim();
       const anthropicKey = (options.anthropicKey || process.env.ANTHROPIC_API_KEY || runtimeEnv.ANTHROPIC_API_KEY || '').trim();
       const openAiKey = (options.openAiKey || process.env.OPENAI_API_KEY || runtimeEnv.OPENAI_API_KEY || process.env.CODEX_API_KEY || runtimeEnv.CODEX_API_KEY || '').trim();
 
       function resolveProviderAndAuth(endpointType) {
+        const configuredProvider = String(options.provider || process.env.W8_HALOOP_PROVIDER || '').trim();
+        if (['anthropic', 'openrouter', 'openai'].includes(configuredProvider)) {
+          const key = configuredProvider === 'anthropic'
+            ? (anthropicKey || openRouterKey)
+            : configuredProvider === 'openrouter'
+              ? (openRouterKey || anthropicKey || openAiKey)
+              : (openAiKey || anthropicKey || openRouterKey);
+          return {
+            provider: configuredProvider,
+            key,
+            ...(endpointType === 'messages' ? { format: configuredProvider === 'anthropic' ? 'messages' : 'chat_completions' } : {}),
+          };
+        }
         if (endpointType === 'responses') {
           if (openRouterKey && !openRouterKey.startsWith('sk-ant-')) {
             return { provider: 'openrouter', key: openRouterKey };
@@ -673,8 +710,25 @@ export function createHaloopAgentProxy(options = {}) {
         return { provider: 'openrouter', key: '' };
       }
 
-      // Handle OpenAI Responses API (used by Codex CLI v0.165+)
-      if (isResponses && body) {
+      // Responses requests remain in their native format by default. The legacy
+      // converter is available only for an explicitly configured old gateway.
+      if (isResponses && body && process.env.OPENRIND_HALOOP_LEGACY_RESPONSES_CONVERSION === '1') {
+        const hasUnconvertibleContent = Array.isArray(body.input) && body.input.some(item =>
+          Array.isArray(item?.content) && item.content.some(part =>
+            typeof part !== 'object' || part === null ||
+            (part.text === undefined && part.input_text === undefined && part.output_text === undefined)
+          )
+        );
+        if (hasUnconvertibleContent || body.reasoning !== undefined) {
+          res.writeHead(422, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: 'This Responses content cannot be converted faithfully. Use the native Responses route.',
+            },
+          }));
+          return;
+        }
         const route = resolveProviderAndAuth('responses');
         const messages = [];
         if (Array.isArray(body.input)) {
@@ -717,7 +771,14 @@ export function createHaloopAgentProxy(options = {}) {
           }
         }
         if (messages.length === 0) {
-          messages.push({ role: 'user', content: 'hello' });
+          res.writeHead(422, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: 'The Responses request has no readable input. Use the native Responses route so content is not discarded.',
+            },
+          }));
+          return;
         }
 
         let tools = undefined;
@@ -739,14 +800,7 @@ export function createHaloopAgentProxy(options = {}) {
           });
         }
 
-        let requested = body?.model || process.env.OPENROUTER_MODEL || process.env.LLM_MODEL || defaultModel;
-        if (!requested || requested === 'default' || requested.includes('openrind-gateway') || requested === 'claude-sonnet-4-6') {
-          requested = route.provider === 'openai' ? 'gpt-4o' : 'openai/gpt-4o';
-        } else if (route.provider === 'openai' && requested.startsWith('openai/')) {
-          requested = requested.slice(7);
-        } else if (route.provider === 'openrouter' && !requested.includes('/')) {
-          requested = 'openai/' + requested;
-        }
+        const requested = body?.model || defaultModel;
 
         const payloadObj = {
           model: requested,
@@ -770,7 +824,6 @@ export function createHaloopAgentProxy(options = {}) {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(openAiPayload),
           'x-w8-haloop-provider': route.provider,
-          ...(adminToken ? { 'x-w8-haloop-admin-token': adminToken } : {}),
           'x-w8-haloop-metadata': JSON.stringify({
             project: projectName,
             session_id: proxySessionId,
@@ -790,18 +843,19 @@ export function createHaloopAgentProxy(options = {}) {
           forwardHeaders['x-openrind-haloop-session'] = sessionContext;
         }
 
+        const accessKey = resolveSandboxKey(runtimeEnv);
         if (route.key) {
-          if (route.provider === 'anthropic') {
-            forwardHeaders['x-api-key'] = route.key;
-            forwardHeaders['x-w8-haloop-api-key'] = route.key;
-          } else {
-            forwardHeaders['authorization'] = route.key.startsWith('Bearer ') ? route.key : `Bearer ${route.key}`;
-            forwardHeaders['x-api-key'] = route.key;
-            forwardHeaders['x-w8-haloop-api-key'] = route.key;
-          }
+          forwardHeaders['x-api-key'] = route.key;
+          forwardHeaders['x-w8-haloop-api-key'] = route.key;
+        }
+        if (accessKey) {
+          forwardHeaders['authorization'] = `Bearer ${accessKey}`;
+        } else if (route.key && route.provider !== 'anthropic') {
+          forwardHeaders['authorization'] = route.key.startsWith('Bearer ') ? route.key : `Bearer ${route.key}`;
         }
 
         const upstream = sendUpstream('/v1/chat/completions', 'POST', forwardHeaders, upstreamRes => {
+          const captureStatus = recordCaptureStatus(outboundRequestId, upstreamRes.headers);
           if (upstreamRes.statusCode < 200 || upstreamRes.statusCode >= 300) {
             let errChunks = [];
             upstreamRes.on('data', c => errChunks.push(c));
@@ -817,6 +871,7 @@ export function createHaloopAgentProxy(options = {}) {
             'content-type': 'text/event-stream; charset=utf-8',
             'cache-control': 'no-cache',
             'connection': 'keep-alive',
+            ...(captureStatus ? { 'x-w8-haloop-capture': captureStatus } : {}),
           });
 
           const respId = `resp_${randomBytes(12).toString('hex')}`;
@@ -830,6 +885,7 @@ export function createHaloopAgentProxy(options = {}) {
           let activeToolCalls = new Map();
           let outputIndexCounter = 0;
           let sseBuffer = '';
+          let conversionFailed = false;
 
           upstreamRes.on('data', chunk => {
             sseBuffer += chunk.toString('utf8');
@@ -844,7 +900,21 @@ export function createHaloopAgentProxy(options = {}) {
               try {
                 const parsed = JSON.parse(payload);
                 const delta = parsed.choices?.[0]?.delta;
-                const textPiece = delta?.content || delta?.reasoning || (delta?.reasoning_details?.[0]?.text) || '';
+                const textPiece = delta?.content || '';
+                const reasoningPiece = delta?.reasoning || delta?.reasoning_details?.[0]?.text || '';
+                if (reasoningPiece && !textPiece) {
+                  conversionFailed = true;
+                  res.write(`event: response.failed\ndata: ${JSON.stringify({
+                    type: 'response.failed',
+                    response: {
+                      id: respId,
+                      status: 'failed',
+                      error: { code: 'unsupported_conversion', message: 'Reasoning cannot be represented faithfully by the legacy Responses converter. Use the native Responses route.' },
+                    },
+                  })}\n\n`);
+                  res.end();
+                  return;
+                }
                 if (textPiece) {
                   if (!textStarted) {
                     textStarted = true;
@@ -913,6 +983,7 @@ export function createHaloopAgentProxy(options = {}) {
           });
 
           upstreamRes.on('end', () => {
+            if (conversionFailed) return;
             if (textStarted) {
               res.write(`event: response.output_text.done\ndata: ${JSON.stringify({
                 type: 'response.output_text.done',
@@ -952,7 +1023,16 @@ export function createHaloopAgentProxy(options = {}) {
               outputItems.push({ id: info.id, type: 'function_call', call_id: info.call_id, name: info.name, arguments: info.arguments });
             }
             if (outputItems.length === 0) {
-              outputItems.push({ id: msgId, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Task completed.' }] });
+              res.write(`event: response.failed\ndata: ${JSON.stringify({
+                type: 'response.failed',
+                response: {
+                  id: respId,
+                  status: 'failed',
+                  error: { code: 'empty_provider_response', message: 'Upstream provider returned no transferable content.' },
+                },
+              })}\n\n`);
+              res.end();
+              return;
             }
             const inTokens = Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(messages)) / 4));
             const outTokens = Math.max(1, Math.ceil(Buffer.byteLength(accumulatedText) / 4));
@@ -987,27 +1067,15 @@ export function createHaloopAgentProxy(options = {}) {
       const messagesRoute = isMessages ? resolveProviderAndAuth('messages') : null;
       if (isMessages && body && messagesRoute && messagesRoute.format === 'chat_completions') {
         const clientToolNames = Array.isArray(body?.tools) ? body.tools.map(t => t.name) : [];
-        let chosenModel = body?.model || process.env.OPENROUTER_MODEL || process.env.LLM_MODEL || defaultModel;
-        if (!chosenModel || chosenModel === 'default' || chosenModel.includes('openrind-gateway') || chosenModel === 'claude-sonnet-4-6') {
-          chosenModel = messagesRoute.provider === 'openai' ? 'gpt-4o' : 'anthropic/claude-3.5-sonnet';
-        } else if (chosenModel === 'gpt-5.5' || chosenModel === 'openai/gpt-5.5') {
-          chosenModel = messagesRoute.provider === 'openai' ? 'gpt-4o' : 'openai/gpt-4o';
-        } else if (messagesRoute.provider === 'openrouter' && !chosenModel.includes('/')) {
-          if (chosenModel.startsWith('claude-')) chosenModel = 'anthropic/' + chosenModel;
-          else if (chosenModel.startsWith('gpt-')) chosenModel = 'openai/' + chosenModel;
-        } else if (messagesRoute.provider === 'openai' && chosenModel.startsWith('openai/')) {
-          chosenModel = chosenModel.slice(7);
+        const chosenModel = body?.model || defaultModel;
+        let openAiMessages;
+        try {
+          openAiMessages = anthropicToOpenAiMessages(body);
+        } catch (err) {
+          res.writeHead(422, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: err.message } }));
+          return;
         }
-
-        const candidates = [
-          chosenModel,
-          'anthropic/claude-3.5-sonnet',
-          'openai/gpt-4o',
-          'google/gemini-2.0-flash-exp:free',
-          'meta-llama/llama-3.3-70b-instruct:free'
-        ];
-        const fallbackModels = [...new Set(candidates)].slice(0, 3);
-        const openAiMessages = anthropicToOpenAiMessages(body);
         const openAiTools = anthropicToOpenAiTools(body.tools);
         const maxTokens = (body.max_tokens !== undefined && body.max_tokens !== null)
           ? Number(body.max_tokens)
@@ -1015,10 +1083,10 @@ export function createHaloopAgentProxy(options = {}) {
 
         const payloadObj = {
           model: chosenModel,
-          models: fallbackModels,
           messages: openAiMessages,
           max_tokens: maxTokens,
           stream: isStream,
+          ...(body.thinking !== undefined ? { thinking: body.thinking } : {}),
         };
 
         if (body.temperature !== undefined && body.temperature !== null) {
@@ -1070,7 +1138,6 @@ export function createHaloopAgentProxy(options = {}) {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(openAiPayload),
           'x-w8-haloop-provider': messagesRoute.provider,
-          ...(adminToken ? { 'x-w8-haloop-admin-token': adminToken } : {}),
           'x-w8-haloop-metadata': JSON.stringify({ project: projectName, session_id: proxySessionId, trace_id: proxySessionId, request_id: outboundRequestId, ...identityMetadata }),
           ...(collectorUrl ? {
             'x-w8-haloop-config': JSON.stringify({
@@ -1085,15 +1152,20 @@ export function createHaloopAgentProxy(options = {}) {
         }
 
         const authKey = messagesRoute.key || openRouterKey || defaultKey;
+        const accessKey = resolveSandboxKey(runtimeEnv);
         if (authKey) {
-          forwardHeaders['authorization'] = authKey.startsWith('Bearer ')
-            ? authKey
-            : `Bearer ${authKey}`;
           forwardHeaders['x-api-key'] = authKey;
           forwardHeaders['x-w8-haloop-api-key'] = authKey;
         }
+        if (accessKey || authKey) {
+          const bearerKey = accessKey || authKey;
+          forwardHeaders['authorization'] = bearerKey.startsWith('Bearer ')
+            ? bearerKey
+            : `Bearer ${bearerKey}`;
+        }
 
         const upstream = sendUpstream('/v1/chat/completions', 'POST', forwardHeaders, upstreamRes => {
+          const captureStatus = recordCaptureStatus(outboundRequestId, upstreamRes.headers);
           upstreamRes.on('error', err => {
             console.error('Upstream response stream error:', err.message);
             if (!res.headersSent) {
@@ -1239,6 +1311,7 @@ export function createHaloopAgentProxy(options = {}) {
                 res.writeHead(200, {
                   'content-type': 'application/json',
                   'content-length': outBytes.byteLength,
+                  ...(captureStatus ? { 'x-w8-haloop-capture': captureStatus } : {}),
                 });
                 res.end(outBytes);
               } catch (err) {
@@ -1252,6 +1325,7 @@ export function createHaloopAgentProxy(options = {}) {
               'content-type': 'text/event-stream; charset=utf-8',
               'cache-control': 'no-cache',
               'connection': 'keep-alive',
+              ...(captureStatus ? { 'x-w8-haloop-capture': captureStatus } : {}),
             });
 
             const msgId = `msg_${randomBytes(12).toString('hex')}`;
@@ -1451,23 +1525,18 @@ export function createHaloopAgentProxy(options = {}) {
               activeToolCalls.clear();
 
               if (blockIndex === 0 && !hasToolCalls) {
-                const fallbackText = accumulatedReasoning.trim();
-                if (fallbackText) {
-                  res.write(`event: content_block_start\ndata: ${JSON.stringify({
-                    type: 'content_block_start',
-                    index: 0,
-                    content_block: { type: 'text', text: '' }
-                  })}\n\n`);
-                  res.write(`event: content_block_delta\ndata: ${JSON.stringify({
-                    type: 'content_block_delta',
-                    index: 0,
-                    delta: { type: 'text_delta', text: fallbackText }
-                  })}\n\n`);
-                  res.write(`event: content_block_stop\ndata: ${JSON.stringify({
-                    type: 'content_block_stop',
-                    index: 0
-                  })}\n\n`);
-                }
+                res.write(`event: error\ndata: ${JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'provider_error',
+                    message: accumulatedReasoning.trim()
+                      ? 'Upstream provider returned reasoning without a transferable answer. Enable thinking or use a native provider route.'
+                      : 'Upstream provider returned an empty response with no content or tool calls.'
+                  }
+                })}\n\n`);
+                res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+                res.end();
+                return;
               }
 
               let streamStopReason = 'end_turn';
@@ -1530,7 +1599,6 @@ export function createHaloopAgentProxy(options = {}) {
       recordRequestId(outboundRequestId);
       const headers = { ...req.headers };
       headers['x-w8-haloop-provider'] = passthroughRoute.provider || provider;
-      headers['x-w8-haloop-admin-token'] = adminToken;
       headers['x-w8-haloop-metadata'] = JSON.stringify({ project: projectName, session_id: proxySessionId, trace_id: proxySessionId, request_id: outboundRequestId, ...identityMetadata });
       if (collectorUrl) {
         headers['x-w8-haloop-config'] = JSON.stringify({
@@ -1544,21 +1612,23 @@ export function createHaloopAgentProxy(options = {}) {
       }
 
       const passKey = passthroughRoute.key || defaultKey;
+      const accessKey = resolveSandboxKey(runtimeEnv);
       if (passKey) {
-        if (passthroughRoute.provider === 'anthropic') {
-          headers['x-api-key'] = passKey;
-          headers['x-w8-haloop-api-key'] = passKey;
+        headers['x-api-key'] = passKey;
+        headers['x-w8-haloop-api-key'] = passKey;
+        if (!accessKey && passthroughRoute.provider === 'anthropic') {
           delete headers['authorization'];
-        } else {
-          headers['authorization'] = passKey.startsWith('Bearer ')
-            ? passKey
-            : `Bearer ${passKey}`;
-          headers['x-api-key'] = passKey;
-          headers['x-w8-haloop-api-key'] = passKey;
         }
+      }
+      if (accessKey || (passKey && passthroughRoute.provider !== 'anthropic')) {
+        const bearerKey = accessKey || passKey;
+        headers['authorization'] = bearerKey.startsWith('Bearer ')
+          ? bearerKey
+          : `Bearer ${bearerKey}`;
       }
 
       const clientReq = sendUpstream(req.url, req.method, headers, clientRes => {
+        recordCaptureStatus(outboundRequestId, clientRes.headers);
         res.writeHead(clientRes.statusCode || 500, clientRes.headers);
         clientRes.pipe(res);
       });
@@ -1620,7 +1690,7 @@ if (isMainModule) {
     if (shuttingDown) return;
     shuttingDown = true;
     try { server.close(); } catch {}
-    const forceExit = setTimeout(() => process.exit(0), 1000);
+    const forceExit = setTimeout(() => process.exit(0), 10000);
     Promise.resolve(server.haloopCapture?.emitSessionClosed?.(reason))
       .catch(() => {})
       .finally(() => {

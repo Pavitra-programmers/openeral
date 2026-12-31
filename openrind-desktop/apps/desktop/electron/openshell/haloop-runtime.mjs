@@ -22,6 +22,10 @@ import {
 } from "./openrind-shell-credentials.mjs";
 import { DISTRO_NAME, ensureDistroRunning, wslRun } from "./wsl.mjs";
 
+export function isExplicitTestMode(env = process.env) {
+  return env.OPENRIND_DESKTOP_TEST_MODE === "1" || env.NODE_ENV === "test";
+}
+
 export const HALOOP_IMAGE_CONTRACT = "openrind-haloop-v2";
 export const HALOOP_CONTAINER_NAME = "openrind-desktop-haloop";
 export const HALOOP_COLLECTOR_IMAGE_CONTRACT = "openrind-haloop-collector-v1";
@@ -31,11 +35,39 @@ export const HALOOP_EDGE_PORT = 8787;
 export const HALOOP_SANDBOX_ENDPOINT =
   process.env.HALOOP_GATEWAY_URL?.trim() ||
   process.env.OPENRIND_DESKTOP_HALOOP_ENDPOINT?.trim() ||
-  (process.argv.some(arg => arg.includes("test")) || process.env.NODE_ENV === "test" ? `http://127.0.0.1:${HALOOP_EDGE_PORT}` : "");
+  (isExplicitTestMode() ? `http://127.0.0.1:${HALOOP_EDGE_PORT}` : "");
 export const HALOOP_ROUTE_POLICY = "incumbent-only";
 
+export async function checkRemoteHaloopHealth({
+  gatewayUrl,
+  collectorUrl,
+  personKey,
+  fetchImpl = fetch,
+}) {
+  const gateway = String(gatewayUrl ?? "").trim().replace(/\/+$/, "");
+  const collector = String(collectorUrl ?? "").trim().replace(/\/+$/, "");
+  const key = String(personKey ?? "").trim();
+  if (!gateway || !collector || !key) {
+    throw new Error("Gateway URL, collector URL, and Your key are required for remote health checks.");
+  }
+  const [gatewayResponse, collectorResponse, identityResponse] = await Promise.all([
+    fetchImpl(`${gateway}/healthz`, { signal: AbortSignal.timeout(10_000) }),
+    fetchImpl(`${collector}/healthz`, { signal: AbortSignal.timeout(10_000) }),
+    fetchImpl(`${collector}/v1/collector/keys/self`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(10_000),
+    }),
+  ]);
+  const failures = [];
+  if (!gatewayResponse.ok) failures.push(`gateway health HTTP ${gatewayResponse.status}`);
+  if (!collectorResponse.ok) failures.push(`collector health HTTP ${collectorResponse.status}`);
+  if (!identityResponse.ok) failures.push(`key check HTTP ${identityResponse.status}`);
+  if (failures.length > 0) throw new Error(failures.join("; "));
+  return { gatewayHealth: "healthy", collectorHealth: "healthy", keyHealth: "valid" };
+}
+
 export function isRemoteGateway(customEndpoint) {
-  if (process.argv.some(arg => arg.includes("test")) || process.env.NODE_ENV === "test") {
+  if (isExplicitTestMode()) {
     return false;
   }
   const ep = customEndpoint || HALOOP_SANDBOX_ENDPOINT;
@@ -1765,7 +1797,7 @@ export function createHaloopRuntimeManager({
   }
 
   async function ensureOperation(options = {}) {
-      const isTestEnv = process.argv.some(arg => arg.includes("test")) || process.env.NODE_ENV === "test";
+      const isTestEnv = isExplicitTestMode();
       const activeEndpoint = (await getCredential("haloopGatewayUrl").catch(() => null))?.trim() || process.env.HALOOP_GATEWAY_URL?.trim() || "";
 
       if (!activeEndpoint && !isTestEnv) {
@@ -1971,7 +2003,7 @@ export function createHaloopRuntimeManager({
             ? `Haloop ${images.gateway.version} is healthy on the temporary OpenRouter test upstream.`
             : `Haloop ${images.gateway.version} routing and private trace capture are healthy.`,
         });
-        const isTestEnv = process.argv.some(arg => arg.includes("test")) || process.env.NODE_ENV === "test";
+        const isTestEnv = isExplicitTestMode();
         const activeEndpoint = (await getCredential("haloopGatewayUrl").catch(() => null))?.trim() || process.env.HALOOP_GATEWAY_URL?.trim() || (isTestEnv ? HALOOP_SANDBOX_ENDPOINT : "");
         const result = {
           endpoint: activeEndpoint,
@@ -2052,18 +2084,35 @@ export function createHaloopRuntimeManager({
   function status() {
     return serialize(async () => {
       const checkedAt = Date.now();
-      if (isRemoteGateway()) {
+      const configuredRemoteEndpoint =
+        (await getCredential("haloopGatewayUrl").catch(() => null))?.trim() || HALOOP_SANDBOX_ENDPOINT;
+      if (isRemoteGateway(configuredRemoteEndpoint)) {
+        const collectorUrl = (await getCredential("haloopCollectorUrl").catch(() => null))?.trim() ||
+          process.env.HALOOP_COLLECTOR_URL?.trim() || process.env.W8_COLLECTOR_URL?.trim() || "";
+        const personKey = (await getCredential("w8CollectorToken").catch(() => null))?.trim() ||
+          process.env.W8_COLLECTOR_TOKEN?.trim() || "";
+        let health = null;
+        let connectionError = null;
+        try {
+          health = await checkRemoteHaloopHealth({
+            gatewayUrl: configuredRemoteEndpoint,
+            collectorUrl,
+            personKey,
+          });
+        } catch (error) {
+          connectionError = safeDiagnosticMessage(error);
+        }
         return {
           required: true,
           routePolicy: HALOOP_ROUTE_POLICY,
           upstreamMode: isTemporaryOpenRouterHaloopTestEnabled(env)
             ? "openrouter-test"
             : "anthropic",
-          state: "ready",
-          endpoint: HALOOP_SANDBOX_ENDPOINT,
+          state: health ? "ready" : "degraded",
+          endpoint: configuredRemoteEndpoint,
           version: "deployed",
-          health: "healthy",
-          collectorHealth: "healthy",
+          health: health?.gatewayHealth || "unhealthy",
+          collectorHealth: health?.collectorHealth || "unhealthy",
           activeRoute: lastReadyRoute
             ? {
                 profileId: lastReadyRoute.profileId,
@@ -2073,10 +2122,10 @@ export function createHaloopRuntimeManager({
                 agentId: lastReadyRoute.agentId,
               }
             : null,
-          detail: HALOOP_SANDBOX_ENDPOINT
-            ? `Using the configured Haloop gateway at ${HALOOP_SANDBOX_ENDPOINT}.`
-            : "No Haloop gateway configured.",
-          lastConnectionError: null,
+          detail: health
+            ? `Gateway, collector, and person key are healthy at ${configuredRemoteEndpoint}.`
+            : `Remote Haloop health check failed: ${connectionError}`,
+          lastConnectionError: connectionError,
           spanCapture: { ...captureStatus },
           checkedAt,
         };

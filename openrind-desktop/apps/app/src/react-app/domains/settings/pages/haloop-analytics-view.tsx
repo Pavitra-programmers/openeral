@@ -153,6 +153,33 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<ArtifactModalData | null>(null);
+  const [previewArtifactSrc, setPreviewArtifactSrc] = useState<string | null>(null);
+  const [previewArtifactError, setPreviewArtifactError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setPreviewArtifactSrc(null);
+    setPreviewArtifactError(null);
+    if (!previewArtifact) return () => { active = false; };
+    const bridge = (window as any).__OPENRIND_DESKTOP_ELECTRON__;
+    if (!bridge?.invokeDesktop) {
+      setPreviewArtifactSrc(previewArtifact.url);
+      return () => { active = false; };
+    }
+    bridge.invokeDesktop("openrindHaloopArtifact", previewArtifact.url)
+      .then((result: any) => {
+        if (!active) return;
+        const contentType = String(result?.contentType || "image/jpeg");
+        if (!contentType.startsWith("image/") || typeof result?.data !== "string") {
+          throw new Error("The collector did not return an image artifact.");
+        }
+        setPreviewArtifactSrc(`data:${contentType};base64,${result.data}`);
+      })
+      .catch((err: unknown) => {
+        if (active) setPreviewArtifactError(err instanceof Error ? err.message : String(err));
+      });
+    return () => { active = false; };
+  }, [previewArtifact]);
 
   // Custom searchable project dropdown state
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
@@ -988,11 +1015,20 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
             </div>
 
             <div className="flex-1 overflow-auto rounded-xl border border-dls-border bg-black/40 p-2 flex items-center justify-center min-h-[350px]">
-              <img
-                src={previewArtifact.url}
-                alt="Captured desktop screen"
-                className="max-h-[60vh] max-w-full rounded-lg object-contain shadow-lg"
-              />
+              {previewArtifactError ? (
+                <div className="flex items-center gap-2 text-sm text-red-11">
+                  <AlertCircle size={16} />
+                  {previewArtifactError}
+                </div>
+              ) : previewArtifactSrc ? (
+                <img
+                  src={previewArtifactSrc}
+                  alt="Captured desktop screen"
+                  className="max-h-[60vh] max-w-full rounded-lg object-contain shadow-lg"
+                />
+              ) : (
+                <Loader2 size={24} className="animate-spin text-gray-9" />
+              )}
             </div>
           </div>
         </div>

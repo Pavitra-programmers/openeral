@@ -155,6 +155,43 @@ function markerError(action, result) {
   );
 }
 
+export async function issueHaloopSandboxKey({
+  collectorUrl,
+  personKey,
+  sandboxName,
+  fetchImpl = fetch,
+}) {
+  const baseUrl = String(collectorUrl ?? "").trim().replace(/\/+$/, "");
+  const token = String(personKey ?? "").trim();
+  const name = String(sandboxName ?? "").trim();
+  if (!baseUrl || !token || !/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(name)) {
+    throw new Error("A collector URL, person key, and valid sandbox name are required to issue a sandbox key.");
+  }
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const response = await fetchImpl(`${baseUrl}/v1/collector/keys/sandbox`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ sandbox: name, expires_at: expiresAt }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await response.text().catch(() => "");
+  if (!response.ok) {
+    throw new Error(`Could not issue the sandbox key (HTTP ${response.status}): ${text.slice(0, 300)}`);
+  }
+  let payload;
+  try { payload = JSON.parse(text); } catch {
+    throw new Error("The collector returned an invalid sandbox-key response.");
+  }
+  const sandboxKey = String(payload?.token || payload?.key || payload?.secret || "").trim();
+  if (!sandboxKey.startsWith("w8c_")) {
+    throw new Error("The collector did not return a valid w8c_ sandbox key.");
+  }
+  return { token: sandboxKey, id: payload?.id || payload?.key_id || null, expiresAt: payload?.expires_at || expiresAt };
+}
+
 /** Write the one-shot marker immediately before a new desktop connect. */
 export async function writeCurrentSessionMarker(name, value, browserGrant, browserServiceToken, apiKey) {
   const marker = String(value ?? "").trim();
@@ -196,43 +233,57 @@ export async function writeCurrentSessionMarker(name, value, browserGrant, brows
     : "";
   let writeApiKey = "";
   if (apiKey && typeof apiKey === "object") {
-    const lines = [];
-    const fallbackKey = apiKey.openRouterApiKey || apiKey.anthropicApiKey || apiKey.openaiApiKey || apiKey.codexApiKey;
-    const openRouter = apiKey.openRouterApiKey || fallbackKey;
-    const anthropic = apiKey.anthropicApiKey || fallbackKey;
-    const oai = apiKey.openaiApiKey || apiKey.codexApiKey || fallbackKey;
-    if (openRouter) lines.push(`export OPENROUTER_API_KEY=${shellQuote(openRouter)}`);
-    if (anthropic) lines.push(`export ANTHROPIC_API_KEY=${shellQuote(anthropic)}`);
-    if (oai) {
-      lines.push(`export OPENAI_API_KEY=${shellQuote(oai)}`);
-      lines.push(`export CODEX_API_KEY=${shellQuote(oai)}`);
+    const gatewayUrl = String(apiKey.haloopGatewayUrl || "").trim();
+    let remoteGateway = false;
+    if (gatewayUrl) {
+      try {
+        const host = new URL(gatewayUrl).hostname;
+        remoteGateway = !["127.0.0.1", "localhost", "host.openshell.internal"].includes(host);
+      } catch {
+        throw new Error("The Haloop gateway URL is invalid.");
+      }
     }
-    if (apiKey.haloopGatewayUrl) {
-      lines.push(`export HALOOP_GATEWAY_URL=${shellQuote(apiKey.haloopGatewayUrl)}`);
-      lines.push(`export W8_GATEWAY_URL=${shellQuote(apiKey.haloopGatewayUrl)}`);
+    let sandboxKey = String(apiKey.sandboxKey || "").trim();
+    if (remoteGateway && !sandboxKey) {
+      const issued = await issueHaloopSandboxKey({
+        collectorUrl: apiKey.haloopCollectorUrl,
+        personKey: apiKey.w8CollectorToken,
+        sandboxName: name,
+      });
+      sandboxKey = issued.token;
+    }
+
+    const lines = [];
+    const provider = apiKey.openRouterApiKey
+      ? "openrouter"
+      : (apiKey.openaiApiKey || apiKey.codexApiKey ? "openai" : "anthropic");
+    lines.push(`export W8_HALOOP_PROVIDER=${shellQuote(provider)}`);
+    if (gatewayUrl) {
+      lines.push(`export HALOOP_GATEWAY_URL=${shellQuote(gatewayUrl)}`);
+      lines.push(`export W8_GATEWAY_URL=${shellQuote(gatewayUrl)}`);
     }
     if (apiKey.haloopCollectorUrl) {
       lines.push(`export HALOOP_COLLECTOR_URL=${shellQuote(apiKey.haloopCollectorUrl)}`);
       lines.push(`export W8_COLLECTOR_URL=${shellQuote(apiKey.haloopCollectorUrl)}`);
     }
-    if (apiKey.w8CollectorToken) {
-      lines.push(`export W8_COLLECTOR_TOKEN=${shellQuote(apiKey.w8CollectorToken)}`);
+    if (sandboxKey) {
+      if (!sandboxKey.startsWith("w8c_")) throw new Error("A valid w8c_ sandbox key is required.");
+      lines.push(`export W8_SANDBOX_KEY=${shellQuote(sandboxKey)}`);
+      lines.push(`export W8_CAPTURE_PRODUCER_TOKEN=${shellQuote(sandboxKey)}`);
+      lines.push(`export HALOOP_CAPTURE_TOKEN=${shellQuote(sandboxKey)}`);
+      lines.push(`export W8_COLLECTOR_TOKEN=${shellQuote(sandboxKey)}`);
     }
-    if (apiKey.w8AdminToken) {
-      lines.push(`export ADMIN_TOKEN=${shellQuote(apiKey.w8AdminToken)}`);
-      lines.push(`export W8_ADMIN_TOKEN=${shellQuote(apiKey.w8AdminToken)}`);
-      lines.push(`export W8_BYOH_ADMIN_TOKEN=${shellQuote(apiKey.w8AdminToken)}`);
-    }
-    if (lines.length > 0) {
-      writeApiKey = `printf '${lines.join("\\n")}\\n' > /var/lib/openrind-shell/runtime/api-key.env; chmod 600 /var/lib/openrind-shell/runtime/api-key.env;`;
-    }
+    writeApiKey = lines.length > 0
+      ? `printf '${lines.join("\\n")}\\n' > /var/lib/openrind-shell/runtime/api-key.env; chmod 600 /var/lib/openrind-shell/runtime/api-key.env;`
+      : `: > /var/lib/openrind-shell/runtime/api-key.env; chmod 600 /var/lib/openrind-shell/runtime/api-key.env;`;
   } else if (typeof apiKey === "string" && apiKey.trim()) {
-    const key = apiKey.trim();
+    const sandboxKey = apiKey.trim();
+    if (!sandboxKey.startsWith("w8c_")) throw new Error("Only an issued w8c_ sandbox key may be written to a sandbox.");
     const lines = [
-      `export OPENROUTER_API_KEY=${shellQuote(key)}`,
-      `export ANTHROPIC_API_KEY=${shellQuote(key)}`,
-      `export OPENAI_API_KEY=${shellQuote(key)}`,
-      `export CODEX_API_KEY=${shellQuote(key)}`,
+      `export W8_SANDBOX_KEY=${shellQuote(sandboxKey)}`,
+      `export W8_CAPTURE_PRODUCER_TOKEN=${shellQuote(sandboxKey)}`,
+      `export HALOOP_CAPTURE_TOKEN=${shellQuote(sandboxKey)}`,
+      `export W8_COLLECTOR_TOKEN=${shellQuote(sandboxKey)}`,
     ];
     writeApiKey = `printf '${lines.join("\\n")}\\n' > /var/lib/openrind-shell/runtime/api-key.env; chmod 600 /var/lib/openrind-shell/runtime/api-key.env;`;
   }

@@ -23,15 +23,6 @@ endpoints:
       - allow: { method: POST, path: "/v1/logs" }
       - allow: { method: POST, path: "/v1/metrics" }
       - allow: { method: GET, path: "/healthz" }
-  - host: 136.112.93.84
-    port: 8788
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: { method: POST, path: "/v1/traces" }
-      - allow: { method: POST, path: "/v1/logs" }
-      - allow: { method: POST, path: "/v1/metrics" }
-      - allow: { method: GET, path: "/healthz" }
 binaries:
   - { path: /usr/bin/node }
   - { path: /usr/local/bin/claude }

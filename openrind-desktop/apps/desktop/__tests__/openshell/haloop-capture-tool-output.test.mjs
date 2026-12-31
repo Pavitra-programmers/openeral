@@ -81,7 +81,7 @@ test('proxy forwards hook tool output to collector with producer token', async (
   });
   process.env.HALOOP_COLLECTOR_URL = collector.url;
   process.env.W8_CAPTURE_PRODUCER_TOKEN = 'test-producer-token';
-  process.env.OPENRIND_SHELL_WORKSPACE_ID = 'or-unittest';
+  process.env.OPENRIND_SHELL_SANDBOX_NAME = 'or-unittest';
   const proxy = await startProxy({ targetBase: collector.url });
   try {
     const big = 'x'.repeat(20000);
@@ -96,7 +96,7 @@ test('proxy forwards hook tool output to collector with producer token', async (
     assert.equal(received.length, 1);
     assert.equal(received[0].url, '/internal/capture/tool-output');
     assert.equal(received[0].auth, 'Bearer test-producer-token');
-    assert.equal(received[0].body.project, 'unittest');
+    assert.equal(received[0].body.project, 'or-unittest');
     assert.equal(received[0].body.tool_call_id, 'toolu_123');
     assert.equal(received[0].body.tool_name, 'Bash');
     assert.equal(received[0].body.output, big);
@@ -105,7 +105,7 @@ test('proxy forwards hook tool output to collector with producer token', async (
     await collector.close();
     delete process.env.HALOOP_COLLECTOR_URL;
     delete process.env.W8_CAPTURE_PRODUCER_TOKEN;
-    delete process.env.OPENRIND_SHELL_WORKSPACE_ID;
+    delete process.env.OPENRIND_SHELL_SANDBOX_NAME;
   }
 });
 

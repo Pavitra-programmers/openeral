@@ -73,8 +73,6 @@ export SHELL=/bin/bash
 
 PROXY_PID=""
 if [ -f /opt/openrind-shell/haloop-agent-proxy.mjs ]; then
-  pkill -9 -f haloop-agent-proxy.mjs 2>/dev/null || true
-  sleep 0.1
   export HALOOP_GATEWAY_URL="${HALOOP_GATEWAY_URL:-${HALOOP_UPSTREAM_URL:-}}"
   export HALOOP_UPSTREAM_URL="$HALOOP_GATEWAY_URL"
   export NODE_USE_ENV_PROXY=1
@@ -130,6 +128,7 @@ while true; do
   kill -0 "$child" 2>/dev/null || break
 done
 [ -z "$PROXY_PID" ] || kill "$PROXY_PID" 2>/dev/null || true
+[ -z "$PROXY_PID" ] || wait "$PROXY_PID" 2>/dev/null || true
 trap - INT TERM HUP
 
 if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then

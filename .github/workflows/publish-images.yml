@@ -3,9 +3,7 @@ name: Publish sandbox image
 on:
   push:
     branches:
-      - nemo
-      - browser-pods
-      - feat/opsd-inte
+      - fix/openrind-shell
     paths:
       - 'Cargo.lock'
       - 'Cargo.toml'

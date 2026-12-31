@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { resolveAgentSessionValue } from "../../electron/openshell/openrind-shell.mjs";
+import { issueHaloopSandboxKey, resolveAgentSessionValue } from "../../electron/openshell/openrind-shell.mjs";
 
 const assertion = `v1.${"12".repeat(16)}.1900000000000.1900000060000.${"ab".repeat(32)}`;
 
@@ -42,4 +42,28 @@ test("session markers fail closed without a valid signed context", () => {
       ),
     /signed Haloop conversation context is required/,
   );
+});
+
+
+test("sandbox keys are issued host-side with an expiry and person authentication", async () => {
+  let request;
+  const result = await issueHaloopSandboxKey({
+    collectorUrl: "https://collector.example.com/",
+    personKey: "w8c_person-secret",
+    sandboxName: "sandbox-a",
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return {
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({ id: "key-1", token: "w8c_sandbox-secret" }),
+      };
+    },
+  });
+  assert.equal(request.url, "https://collector.example.com/v1/collector/keys/sandbox");
+  assert.equal(request.options.headers.authorization, "Bearer w8c_person-secret");
+  assert.equal(JSON.parse(request.options.body).sandbox, "sandbox-a");
+  assert.ok(Date.parse(JSON.parse(request.options.body).expires_at) > Date.now());
+  assert.equal(result.token, "w8c_sandbox-secret");
+  assert.equal(result.id, "key-1");
 });

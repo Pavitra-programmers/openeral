@@ -186,14 +186,22 @@ cannot use that HTTP-header mechanism, so its URL is a mode-0600 upload consumed
 into runtime state and removed from `/sandbox` after init. Legacy presign and
 StringCost code is not a primary Desktop inference fallback.
 
+The app-owned WSL control service runs as `openrind-gw`, not root. It uses local
+mutual TLS for CLI authentication and reaches Docker through the `docker` group;
+the socket is mode 0660. The separate manual development gateway in `BUILD.md`
+keeps its explicit development-only configuration.
+
 ## Primary Inference
 
-Desktop starts the host-managed Haloop edge and private trace collector. It
-registers an Anthropic route and a scoped OpenShell provider for the selected
-workspace, sandbox, and agent. The upstream Anthropic key stays on the host.
-The sandbox uses an endpoint-bound placeholder; OpenShell replaces it with the
-scoped edge token at the allowed endpoint. The browser broker uses a separate
-provider and credential. It is not on the inference path.
+For a local Haloop edge, Desktop starts the host-managed gateway and private trace
+collector. It registers an Anthropic route and a scoped OpenShell provider for the
+selected workspace, sandbox, and agent. For a configured public deployment,
+Desktop retains the person key, obtains an expiring send-only child for the
+sandbox, and sends model traffic through the public gateway. In both cases the
+upstream provider key stays on the host. The sandbox uses an endpoint-bound
+placeholder; OpenShell replaces it only at the allowed gateway endpoint. The
+browser broker uses a separate provider and credential. It is not on the
+inference path.
 
 ```mermaid
 sequenceDiagram
@@ -227,13 +235,14 @@ cleanup for Desktop-owned resources.
 Openrind captures traces on several paths. Each path matches one execution
 context. The evidence paths write to the same collector evidence API
 (`POST /internal/capture/events` and `POST /artifacts` on the Haloop collector,
-port 8788) when they are configured. Producer authentication uses a registered
-producer bearer token, not the admin token.
+port 8788) when they are configured. Evidence authentication uses a person key,
+its send-only sandbox child, or a registered producer token; admin tokens remain
+server-side.
 
 ### 1. Managed Sandbox Agents (Claude Code, OpenClaw, OpenHands)
 - **Engine:** Traces are captured live via the **w8-Haloop gateway** and its private collector (`openrind-desktop-haloop-collector`).
 - **Data Flow:** `Agent process` -> `haloop-agent-proxy.mjs` (in-sandbox compatibility proxy) -> `OpenShell egress` -> configured `HALOOP_GATEWAY_URL` -> gateway-owned Haloop collector -> `.traces.jsonl`. The proxy sends project/session metadata and the explicit `HALOOP_COLLECTOR_URL` / `W8_COLLECTOR_URL` to the gateway's capture hooks. Desktop never derives a collector hostname or port from the gateway.
-- **Session Evidence:** The in-sandbox proxy also emits lifecycle evidence. At startup it records an `environment_manifest` artifact (image digest from `OPENRIND_IMAGE_DIGEST`, workspace hash from `OPENRIND_WORKSPACE_HASH`, platform) and a `task.started` that links it. At shutdown it emits `session.closed` with `expected_request_ids`: the per-call request IDs the proxy stamped on outbound metadata. The Desktop launcher sets the image digest at sandbox create. The TypeScript CLI sets the workspace hash (see path 4). Emission is best-effort and never blocks the agent.
+- **Session Evidence:** The in-sandbox proxy also emits lifecycle evidence. At startup it records an `environment_manifest` artifact (image digest from `OPENRIND_IMAGE_DIGEST`, workspace hash from `OPENRIND_WORKSPACE_HASH`, platform) and a `task.started` that links it. At shutdown it emits `session.closed` with `expected_request_ids` and `expected_event_ids` for calls confirmed by `x-w8-haloop-capture: on`; unconfirmed calls are listed in `capture_gaps`. Normal proxy shutdown allows up to ten seconds for the closing event. The Desktop launcher sets the image digest at sandbox create. The TypeScript CLI sets the workspace hash (see path 4).
 - **Full-Fidelity Tool Outputs:** Agent harnesses truncate large tool outputs before they reach the LLM transcript. A Claude Code PostToolUse hook (`claude-post-tool-hook.mjs`, installed by `install-claude-capture-hook.mjs`) posts outputs above `OPENRIND_FULL_OUTPUT_MIN_BYTES` to the proxy's `POST /capture/tool-output`, which forwards them to the collector's `/internal/capture/tool-output`. The collector stores the bytes in the blob store and links them to the derived TOOL span (`tool.output.artifact_url`, `tool.output.full_fidelity: true`, `tool.output.source: "sandbox_hook"`), so the untruncated output stays fetchable at `/artifacts/{sha256}`.
 - **Scope & Gaps:** All model context, tool inputs/outputs, streaming tokens, and execution traces for interactive coding agents are captured here. Gaps in model request/response fidelity or token counts are resolved exclusively at the `haloop-agent-proxy.mjs` and `w8-haloop` gateway layers.
 - **Filesystem Role:** The PostgreSQL FUSE mount (`/sandbox/work`) serves strictly as standard POSIX filesystem storage for project workspace files. It is not an append-only trace database or audit recorder.
@@ -242,7 +251,7 @@ producer bearer token, not the admin token.
 - **Engine:** Model traffic stays independent of the w8-Haloop gateway (`modelMode: 'haloop'` throws `HALOOP_CTF_PROFILE_NOT_IMPLEMENTED`).
 - **Data Flow:** The CTF runner talks directly to upstream model endpoints (e.g., OpenRouter via curl) and directly drives `agent-browser` in Chromium.
 - **Storage:** Traces are written directly to local files (`<id>-trajectory.json`, `<id>-agent-events.jsonl`, `<id>-challenge-events.jsonl`) inside a unique per-run folder `<tasks-dir>/ctf-traces/<id>-YYYY-MM-DD-HH-MM-SS/` within the selected tasks workspace directory, with screenshots in its `artifacts/` subfolder, so repeated runs never overwrite earlier traces. Each trajectory carries an `integrity` self-check (run pairing, monotonic steps, real timestamps).
-- **Automated Collector Upload & Evidence:** Both CTF runtimes (Desktop `ctf-service.mjs` and the in-sandbox `agent.mjs`) automatically upload each finished run to w8-haloop under the project `<id>-YYYY-MM-DD-HH-MM-SS`: all three trace files and screenshots to `POST /artifacts`, `AGENT`/`LLM`/`TOOL` spans to `POST /spans` (populating `<project>.traces.jsonl`), and run-level evidence to `POST /internal/capture/events` (`task.started`, `artifact.recorded`, and `outcome.observed` with origin `verifier` and the real judge verdict). Failed and stopped runs emit too. Config: explicit `OPENRIND_CTF_COLLECTOR_URL` / `HALOOP_COLLECTOR_URL` / `W8_COLLECTOR_URL` plus `W8_CAPTURE_PRODUCER_TOKEN` / `HALOOP_CAPTURE_TOKEN` (or stored Desktop Haloop credentials). Collectors with collector-token authentication also receive `W8_COLLECTOR_TOKEN` as `X-W8-Haloop-Collector-Token`. Without config the agent stays fully local. Upload is best-effort and recorded in `upload-receipt.json`; it never fails a run.
+- **Automated Collector Upload & Evidence:** Both CTF runtimes (Desktop `ctf-service.mjs` and the in-sandbox `agent.mjs`) automatically upload each finished run to w8-haloop under the project `<id>-YYYY-MM-DD-HH-MM-SS`: all three trace files and screenshots to `POST /artifacts`, `AGENT`/`LLM`/`TOOL` spans to `POST /spans` (populating `<project>.traces.jsonl`), and run-level evidence to `POST /internal/capture/events` (`task.started`, `artifact.recorded`, and `outcome.observed` with origin `verifier` and the real judge verdict). Failed and stopped runs emit too. Config: explicit `OPENRIND_CTF_COLLECTOR_URL` / `HALOOP_COLLECTOR_URL` / `W8_COLLECTOR_URL` plus the person key (`W8_COLLECTOR_TOKEN`), a sandbox child (`W8_SANDBOX_KEY`), or a registered producer token. Legacy admin credentials remain a fallback for service-managed runs. Collectors with collector-token authentication also receive `W8_COLLECTOR_TOKEN` as `X-W8-Haloop-Collector-Token`. Without config the agent stays fully local. Upload is best-effort and recorded in `upload-receipt.json`; it never fails a run.
 - **OPSD Trace Contract (`ctf-tools.mjs`):** The Desktop CTF agent uses the exact model selected in the UI dropdown or custom field (any explicit `provider/model` ID is passed through verbatim; the default remains `deepseek/deepseek-chat`, with `qwen/qwen3.5-9b` and `openai/gpt-oss-20b` available as Tinker-trainable presets) and calls `browser`/`submit` as native OpenAI/Anthropic tools (with JSON-mode fallback). Prompts and observations use the stable `http://challenge.local` origin mapped to the ephemeral loopback port at execution time. History compaction summarizes older observations in place instead of dropping turns. Pushed spans and TracePack `conversation.jsonl` carry `browser`/`submit` tool schemas, assistant `tool_calls`, and `role: "tool"` observations; older JSON-action traces (including runs whose journaled request array was mutated by reference) are deterministically projected with stable content-hash call IDs and `w8.opsd.action_encoding = "json_action_projected"`. Runs that finish without an accepted flag carry `w8.openrind.verified_failure = true`.
 - **Browser Artifacts:** Browser screenshots and DOM snapshot artifacts for CTF tasks are persisted inside the per-run `artifacts/` folder by `packages/ctf-runtime/src/agent.mjs` and `ctf-service.mjs`. Modifications to `w8-haloop` do not affect the CTF agent, and CTF local file requirements do not dictate FUSE or gateway architecture.
 
@@ -253,7 +262,7 @@ producer bearer token, not the admin token.
 - **Settled Frame Alignment:** Enforces a 100ms settling delay before capturing post-action frames (`frame_after`), ensuring the OS and GPU finish repainting window elements (e.g., typed text, focused controls) so that `before_ts < action_ts < settled_after_ts`.
 - **Pre-Capture PII Redaction:** Sanitizes typed keystroke chunks and active window titles before embedding them into `screen_observation.action.text` and `human_action.text`.
 - **Privacy Controls:** Windows owned by password managers are never captured (`DEFAULT_EXCLUDED_PROCESSES`, extended by `OPENRIND_VLA_EXCLUDED_PROCESSES`). `OPENRIND_VLA_MASK_REGIONS` blacks out configured screen regions before frame encode. When the active-window title is unreadable, typed text is masked for that interval. Training use is opt-in; each session records `policy.recorded` with the consent state.
-- **Evidence Schema Conformance:** Host events posted to `/internal/capture/events` use only valid evidence types (`task.started`, `policy.recorded`, `session.closed`, `outcome.observed`, `artifact.recorded`). `human_action` and `screen_observation` remain span-only. The producer token comes from `HALOOP_CAPTURE_PRODUCER_TOKEN` or the `w8CaptureProducerToken` credential.
+- **Evidence Schema Conformance:** Host events posted to `/internal/capture/events` use only valid evidence types (`task.started`, `policy.recorded`, `session.closed`, `outcome.observed`, `artifact.recorded`). `human_action` and `screen_observation` remain span-only. Authentication uses the person key or a configured producer token. The stop result reports collector upload failures instead of asserting success.
 - **Outcome Attestation:** After a session stops, the app asks once whether the user completed the intended task. Yes or No is emitted as `outcome.observed` with origin `self_report` and verifier `desktop-user-attestation`. Skip emits nothing.
 - **Artifact Streaming:** Screen frames are asynchronously streamed to the collector (`POST /artifacts`) with SHA-256 deduplication and accessible over HTTP at `/artifacts/{id}`.
 
@@ -270,7 +279,7 @@ producer bearer token, not the admin token.
   - **Context Token Progression:** Stacked area chart showing prompt context accumulation alongside completion output per turn.
   - **4 KPI Metrics:** Hands-off median duration (autonomous stretch length), intervention density (prompts per 50 tool calls), API-equivalent spend (computed from retail token rates), and context compactions.
   - **Session Warning Strip:** Real-time counters for admitted mistakes (*"my mistake"*, *"you're right"*) and tool execution failures.
-  - **Interactive Trajectory Table:** Displays real session IDs, prompt text, latency, token counts, normalized stop reasons (`done`, `token_limit`, `timeout`), and a **"View Frame"** modal previewing captured desktop screenshots directly from the collector.
+  - **Interactive Trajectory Table:** Displays real session IDs, prompt text, latency, token counts, normalized stop reasons (`done`, `token_limit`, `timeout`), and a **"View Frame"** modal previewing captured desktop screenshots. Electron's main process fetches the artifact with the person key and returns the image bytes to the renderer.
 
 ## Experimental Browser Pods
 

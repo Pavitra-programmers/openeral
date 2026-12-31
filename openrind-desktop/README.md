@@ -76,7 +76,7 @@ Openrind Desktop is designed to be:
 
 ## Observability & Analytics Dashboard
 
-Access the real-time telemetry and performance dashboard under **Settings -> Observability**. Configure `HALOOP_COLLECTOR_URL` and, when required, `W8_COLLECTOR_TOKEN` under **Settings -> Environment**. The collector URL is independent of `HALOOP_GATEWAY_URL`, so both same-host HTTP deployments and hosted services with separate HTTPS hostnames are supported.
+Access the real-time telemetry and performance dashboard under **Settings -> Observability**. Configure `HALOOP_COLLECTOR_URL` and **Your key** under **Settings -> Environment**. The collector URL is independent of `HALOOP_GATEWAY_URL`; hosted services require HTTPS, with HTTP allowed only for loopback development. Artifact previews are fetched through Electron's authenticated main process.
 - **Project Discovery:** Bounded in-app searchable dropdown to switch between projects (`cld3`, `cdx2`, `opnclw2`, `opnhnds2`, `test-capture-10`, etc.).
 - **Response Latency Progression (`ms`):** Turn-by-turn model execution latency graph with average latency badge.
 - **Context Token Progression:** Stacked area chart showing prompt context accumulation alongside completion token output.
@@ -92,7 +92,7 @@ Capture high-quality human demonstrations for Vision-Language-Action (VLA) and a
 - **Password Manager Exclusion:** Windows owned by password managers (KeePass, Bitwarden, 1Password, and similar) are never captured. No frames and no keystrokes. Add process names with `OPENRIND_VLA_EXCLUDED_PROCESSES` (comma-separated).
 - **Untrusted Title Masking:** When the active-window title cannot be read, typed text is masked for that interval. The title is treated as untrusted input, never as proof of a safe context.
 - **Region Masking:** Set `OPENRIND_VLA_MASK_REGIONS` to a JSON array of `{x, y, w, h, display?}` rectangles. Matching screen regions are blacked out before frames are encoded.
-- **Consent and Evidence:** Each session records a capture policy event. Training use is opt-in via the record dialog. Evidence events (`task.started`, `policy.recorded`, `session.closed`, `outcome.observed`) go to `/internal/capture/events` with a producer bearer token (`HALOOP_CAPTURE_PRODUCER_TOKEN` or the `w8CaptureProducerToken` credential), not the admin token.
+- **Consent and Evidence:** Each session records a capture policy event. Training use is opt-in via the record dialog. Evidence events (`task.started`, `policy.recorded`, `session.closed`, `outcome.observed`) go to `/internal/capture/events` with the person key, its sandbox child, or an optional registered producer token. The recorder reports the collector's actual upload result.
 - **Outcome Attestation:** After a session stops, the app asks once whether you completed what you intended. Yes or No is reported as an outcome. Skip reports nothing.
 - **Multi-Monitor Display Resolution:** Detects the monitor nearest to the cursor, captures the matching screen source, and records normalized relative coordinates `(relativeX, relativeY)` alongside global coordinates.
 - **Strict Frame Alignment:** Enforces a 100ms settling delay so OS repaints finish, guaranteeing `before_ts < action_ts < settled_after_ts`.

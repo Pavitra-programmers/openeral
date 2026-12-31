@@ -1463,7 +1463,7 @@ export function TracesRoute() {
                     {publishEntries.every((entry) => entry.error)
                       ? "Nothing was stored. Read the error below, then return to the publish step to retry."
                       : publishEntries[0]?.published
-                        ? "Published traces are public CC0 and cannot be recalled. Use the links below to inspect them."
+                        ? "Published traces are public CC0. You can unshare your own traces with Your key; anonymous shares require an administrator."
                         : "Private drafts were stored in the trace collector. Use the links below to inspect them."}
                   </p>
                   {publishEntries.some((entry) => !entry.error && entry.project) ? (

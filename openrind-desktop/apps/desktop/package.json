@@ -29,8 +29,8 @@
     "check:cast-shape": "node ./scripts/verify-cast-shape.mjs",
     "typecheck:electron": "pnpm --dir ../server exec tsc -p ../desktop/tsconfig.electron.json --noEmit",
     "prepare:sidecar": "node ./scripts/prepare-sidecar.mjs",
-    "test:openshell": "node --test --test-reporter spec __tests__/openshell/*.test.mjs",
-    "test:openshell:e2e": "node --test __tests__/openshell.spec.mjs"
+    "test:openshell": "cross-env OPENRIND_DESKTOP_TEST_MODE=1 node --test --test-reporter spec __tests__/openshell/*.test.mjs",
+    "test:openshell:e2e": "cross-env OPENRIND_DESKTOP_TEST_MODE=1 node --test __tests__/openshell.spec.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",

@@ -42,14 +42,14 @@ import {
 
 export const DEFAULT_CTF_MODEL = "deepseek/deepseek-chat";
 
-async function resolveHaloopAdminConnection() {
-  let gatewayUrl = (
+async function resolveHaloopCtfConnection() {
+  let collectorUrl = (
     process.env.OPENRIND_CTF_COLLECTOR_URL ||
     process.env.HALOOP_COLLECTOR_URL ||
-    process.env.HALOOP_GATEWAY_URL ||
-    process.env.W8_GATEWAY_URL ||
+    process.env.W8_COLLECTOR_URL ||
     ""
   ).trim();
+  let personKey = process.env.W8_COLLECTOR_TOKEN?.trim() || "";
   let adminToken = (
     process.env.W8_ADMIN_TOKEN ||
     process.env.W8_BYOH_ADMIN_TOKEN ||
@@ -57,19 +57,13 @@ async function resolveHaloopAdminConnection() {
     process.env.ADMIN_TOKEN ||
     ""
   ).trim();
-  let collectorUrl = (
-    process.env.OPENRIND_CTF_COLLECTOR_URL ||
-    process.env.HALOOP_COLLECTOR_URL ||
-    process.env.W8_COLLECTOR_URL ||
-    ""
-  ).trim();
-  let collectorToken = process.env.W8_COLLECTOR_TOKEN?.trim() || "";
-  try { gatewayUrl = (await getCredential("haloopGatewayUrl")) || gatewayUrl; } catch {}
   try { collectorUrl = (await getCredential("haloopCollectorUrl")) || collectorUrl; } catch {}
+  try { personKey = (await getCredential("w8CollectorToken")) || personKey; } catch {}
   try { adminToken = (await getCredential("w8AdminToken")) || adminToken; } catch {}
-  try { collectorToken = (await getCredential("w8CollectorToken")) || collectorToken; } catch {}
-  const capture = resolveCtfCaptureConfig(process.env, { collectorUrl, adminToken, collectorToken });
-  return { collectorUrl: capture.collectorUrl, adminToken };
+  return {
+    collectorUrl: collectorUrl.replace(/\/+$/, ""),
+    accessToken: personKey || adminToken,
+  };
 }
 
 export function parseOpsdModelRunId(model) {
@@ -81,9 +75,9 @@ export function parseOpsdModelRunId(model) {
 export async function getCtfApiKeyInfo(options = {}) {
   const requestedProvider = String(options?.provider || "").trim().toLowerCase();
   if (requestedProvider === "haloop-trained") {
-    const { collectorUrl, adminToken } = await resolveHaloopAdminConnection();
+    const { collectorUrl, accessToken } = await resolveHaloopCtfConnection();
     return {
-      apiKey: adminToken,
+      apiKey: accessToken,
       provider: "haloop-trained",
       isAnthropic: false,
       isOpenRouter: false,
@@ -252,24 +246,27 @@ async function writeFileAtomic(path, content) {
   await rename(temporary, path);
 }
 
-// Env-first collector config; falls back to the stored Haloop gateway/admin
-// credentials so the Desktop flow works without extra environment setup.
+// Env-first collector config with stored Desktop credentials. The person key
+// takes priority over legacy admin and producer credentials.
 async function resolveCtfCaptureConfigWithCredentials(runName = null) {
-  let config = resolveCtfCaptureConfig(process.env, { project: runName || undefined });
-  if (config.enabled) return config;
-  let gatewayUrl = "";
+  const initial = resolveCtfCaptureConfig(process.env, { project: runName || undefined });
   let collectorUrl = "";
   let adminToken = "";
   let collectorToken = "";
   let producerToken = "";
-  try { gatewayUrl = (await getCredential("haloopGatewayUrl")) || ""; } catch {}
   try { collectorUrl = (await getCredential("haloopCollectorUrl")) || ""; } catch {}
   try { adminToken = (await getCredential("w8AdminToken")) || ""; } catch {}
   try { collectorToken = (await getCredential("w8CollectorToken")) || ""; } catch {}
   try { producerToken = (await getCredential("w8CaptureProducerToken")) || ""; } catch {}
-  if (!gatewayUrl && !collectorUrl && !adminToken && !collectorToken && !producerToken) return config;
-  config = resolveCtfCaptureConfig(process.env, { collectorUrl, adminToken, collectorToken, producerToken, project: runName || undefined });
-  return config;
+  if (!collectorUrl && !adminToken && !collectorToken && !producerToken) return initial;
+  return resolveCtfCaptureConfig(process.env, {
+    collectorUrl,
+    personKey: collectorToken,
+    adminToken,
+    collectorToken,
+    producerToken,
+    project: runName || undefined,
+  });
 }
 
 let activeRunAbort = null;
@@ -1009,7 +1006,7 @@ export async function callLlmInference({
       throw new Error("Select a trained OPSD model from the dropdown.");
     }
     if (isHaloopTrained && (!baseUrl || !apiKey)) {
-      throw new Error("Configure HALOOP_GATEWAY_URL and ADMIN_TOKEN in Settings → Environment to run trained OPSD models.");
+      throw new Error("Configure the collector URL and Your key in Settings → Environment to run trained OPSD models.");
     }
     const rawBaseUrl = isHaloopTrained
       ? `${baseUrl.replace(/\/+$/, "")}/v1/opsd/models/${opsdRunId}`
@@ -1595,14 +1592,14 @@ export function createCtfService() {
     },
 
     async listOpsdModels() {
-      const { collectorUrl, adminToken } = await resolveHaloopAdminConnection();
-      if (!collectorUrl || !adminToken) {
+      const { collectorUrl, accessToken } = await resolveHaloopCtfConnection();
+      if (!collectorUrl || !accessToken) {
         throw new Error(
-          "Configure HALOOP_GATEWAY_URL and ADMIN_TOKEN in Settings → Environment to list trained OPSD models.",
+          "Configure the collector URL and Your key in Settings → Environment to list trained OPSD models.",
         );
       }
       const res = await fetch(`${collectorUrl}/v1/opsd/models`, {
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: { Authorization: `Bearer ${accessToken}` },
         signal: AbortSignal.timeout(15_000),
       });
       const data = await res.json().catch(() => ({}));
@@ -2014,7 +2011,7 @@ export function createCtfService() {
 
       const runStart = Date.now();
       const modelCallsJournal = [];
-      const runId = `ctf-${task.id}-${runStart}`;
+      const runId = `ctf-${task.id}-${runStart}-${randomBytes(4).toString("hex")}`;
       // Resolved once the API key is known; hoisted so saveTraces (defined
       // outside the try block) can record the model actually used.
       let effectiveModel = model;
@@ -2101,6 +2098,7 @@ export function createCtfService() {
               durationMs: mc.durationMs,
               turn: mc.turn,
               attempt: mc.attempt,
+              callId: mc.callId || `${runId}-call-${mc.turn}-${mc.attempt}`,
               model: mc.model,
               request: mc.request,
               response: mc.response,
@@ -2113,6 +2111,7 @@ export function createCtfService() {
             ...steps.map((s) => ({
               kind: "agent_step",
               number: s.number,
+              toolStepId: s.toolStepId || `${runId}-tool-${s.number}`,
               at: s.at || new Date().toISOString(),
               thought: s.thought,
               tool: s.tool,
@@ -2302,7 +2301,7 @@ export function createCtfService() {
         if (!apiKey) {
           throw new Error(
             keyInfo.isHaloopTrained
-              ? "Missing Haloop admin token. Configure ADMIN_TOKEN in Settings → Environment to run trained OPSD models."
+              ? "Missing person key. Configure Your key in Settings → Environment to run trained OPSD models."
               : "Missing API key. Please configure ANTHROPIC_API_KEY or OPENROUTER_API_KEY in Settings → Environment."
           );
         }

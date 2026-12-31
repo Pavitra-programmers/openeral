@@ -80,39 +80,19 @@ network_policies:
           - allow: { method: POST, path: "/v1/messages/count_tokens" }
           - allow: { method: POST, path: "/v1/chat/completions" }
           - allow: { method: POST, path: "/chat/completions" }
+          - allow: { method: POST, path: "/v1/responses" }
+          - allow: { method: GET, path: "/v1/models" }
+          - allow: { method: GET, path: "/health" }
+          - allow: { method: GET, path: "/healthz" }
       - host: host.openshell.internal
         port: 8788
         protocol: rest
         enforcement: enforce
         rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-      - host: 136.112.93.84
-        port: 8787
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-          - allow: { method: POST, path: "/v1/responses" }
-          - allow: { method: GET, path: "/v1/models" }
-          - allow: { method: GET, path: "/health" }
-          - allow: { method: GET, path: "/healthz" }
-      - host: 136.112.93.84
-        port: 8788
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-          - allow: { method: GET, path: "/health" }
-          - allow: { method: GET, path: "/healthz" }
+          - allow: { method: POST, path: "/spans" }
+          - allow: { method: POST, path: "/artifacts" }
+          - allow: { method: POST, path: "/internal/capture/events" }
+          - allow: { method: POST, path: "/internal/capture/tool-output" }
     binaries:
       - { path: /usr/bin/claude }
       - { path: /usr/local/bin/claude }
@@ -151,43 +131,19 @@ network_policies:
           - allow: { method: POST, path: "/v1/messages/count_tokens" }
           - allow: { method: POST, path: "/v1/chat/completions" }
           - allow: { method: POST, path: "/chat/completions" }
+          - allow: { method: POST, path: "/v1/responses" }
+          - allow: { method: GET, path: "/v1/models" }
+          - allow: { method: GET, path: "/health" }
+          - allow: { method: GET, path: "/healthz" }
       - host: host.openshell.internal
         port: 8788
         protocol: rest
         enforcement: enforce
         rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-      - host: 136.112.93.84
-        port: 8787
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-          - allow: { method: POST, path: "/v1/responses" }
-          - allow: { method: GET, path: "/v1/models" }
-          - allow: { method: GET, path: "/health" }
-          - allow: { method: GET, path: "/healthz" }
-      - host: 136.112.93.84
-        port: 8788
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-          - allow: { method: GET, path: "/health" }
-          - allow: { method: GET, path: "/healthz" }
-      - host: openrouter.ai
-        port: 443
-      - host: api.openai.com
-        port: 443
+          - allow: { method: POST, path: "/spans" }
+          - allow: { method: POST, path: "/artifacts" }
+          - allow: { method: POST, path: "/internal/capture/events" }
+          - allow: { method: POST, path: "/internal/capture/tool-output" }
     binaries:
       - { path: /usr/bin/node }
       - { path: /usr/local/bin/codex }

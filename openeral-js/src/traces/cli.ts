@@ -218,7 +218,7 @@ export async function main(argv: string[]): Promise<number> {
       if (!id) fail(`delete requires a trace id\n${USAGE}`);
       if (flags.get('yes') !== true) fail('refusing to delete without --yes');
       const result = await deleteTrace({ id });
-      emit(result, json, () => `deleted ${result.id}`);
+      emit(result, json, () => result.deleted ? `deleted ${result.id}` : `not found: ${result.id}`);
       return 0;
     }
 

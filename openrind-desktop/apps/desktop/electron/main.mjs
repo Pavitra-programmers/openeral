@@ -839,11 +839,11 @@ function openOpenrindShellPtySession(opts) {
       await openrindShell.ensureBrowserPod(sandboxName).catch(() => {});
       await openrindShell.ensureRuntimeScripts(sandboxName).catch(() => {});
       if (keyBundle.haloopGatewayUrl) {
-        openrindShell.updateSandboxPolicyForGateway(
+        await openrindShell.updateSandboxPolicyForGateway(
           sandboxName,
           keyBundle.haloopGatewayUrl,
           keyBundle.haloopCollectorUrl,
-        ).catch(() => {});
+        );
       }
       await writeOpenrindShellSessionMarker(
         sandboxName,
@@ -1755,8 +1755,12 @@ async function runOpenrindShellTraces(args, { timeoutMs = 300_000, onProgress } 
     process.env.W8_ADMIN_TOKEN?.trim() ||
     process.env.ADMIN_TOKEN?.trim() ||
     "";
-  if (storedAdminToken && !env.OPENRIND_TRACES_TOKEN) {
-    env.OPENRIND_TRACES_TOKEN = storedAdminToken;
+  const storedTraceToken =
+    (await openrindCredentials.getCredential("w8CollectorToken").catch(() => null)) ||
+    process.env.W8_COLLECTOR_TOKEN?.trim() ||
+    storedAdminToken;
+  if (storedTraceToken && !env.OPENRIND_TRACES_TOKEN) {
+    env.OPENRIND_TRACES_TOKEN = storedTraceToken;
   }
 
   return await new Promise((resolvePromise, rejectPromise) => {
@@ -3008,6 +3012,9 @@ async function handleDesktopInvoke(event, command, ...args) {
       const key = String(input.key ?? "").trim();
       const value = String(input.value ?? "");
       await openrindCredentials.setCredential(key, value);
+      if (key === "w8CollectorToken") {
+        await openrindCredentials.setCredential("w8CaptureProducerToken", value);
+      }
       if (key === "anthropicApiKey") {
         await openrindShell.stopHaloopRuntime();
       }
@@ -3016,6 +3023,9 @@ async function handleDesktopInvoke(event, command, ...args) {
     case "openrindClearCredential": {
       const key = String(args[0] ?? "").trim();
       await openrindCredentials.clearCredential(key);
+      if (key === "w8CollectorToken") {
+        await openrindCredentials.clearCredential("w8CaptureProducerToken");
+      }
       if (key === "anthropicApiKey") {
         await openrindShell.stopHaloopRuntime();
       }
@@ -3630,11 +3640,11 @@ async function handleDesktopInvoke(event, command, ...args) {
         };
         await openrindShell.ensureRuntimeScripts(sandboxName).catch(() => {});
         if (keyBundle.haloopGatewayUrl) {
-          openrindShell.updateSandboxPolicyForGateway(
+          await openrindShell.updateSandboxPolicyForGateway(
             sandboxName,
             keyBundle.haloopGatewayUrl,
             keyBundle.haloopCollectorUrl,
-          ).catch(() => {});
+          );
         }
         await writeOpenrindShellSessionMarker(
           sandboxName,
@@ -3807,6 +3817,32 @@ async function handleDesktopInvoke(event, command, ...args) {
     case "openrindGetHaloopCollectorUrl": {
       return resolveHaloopCollectorUrl();
     }
+    case "openrindHaloopArtifact": {
+      const targetBase = await resolveHaloopCollectorUrl();
+      const requested = String(args[0] || "").trim();
+      if (!targetBase || !requested) throw new Error("A collector URL and artifact URL are required.");
+      const base = new URL(targetBase);
+      const target = new URL(requested, `${targetBase}/`);
+      const basePath = base.pathname.replace(/\/+$/, "");
+      if (target.origin !== base.origin || !target.pathname.startsWith(`${basePath}/artifacts/`) || target.search || target.hash) {
+        throw new Error("Only artifact URLs on the configured collector are allowed.");
+      }
+      const personKey = await resolveW8CollectorToken();
+      if (!personKey) throw new Error("Your key is required to load this artifact.");
+      const res = await fetch(target, {
+        headers: { authorization: `Bearer ${personKey}`, "X-W8-Haloop-Collector-Token": personKey },
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => "")).slice(0, 300);
+        throw new Error(`Collector artifact returned HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+      }
+      const contentLength = Number(res.headers.get("content-length") || 0);
+      if (contentLength > 25 * 1024 * 1024) throw new Error("The artifact exceeds the 25 MiB preview limit.");
+      const data = Buffer.from(await res.arrayBuffer());
+      if (data.byteLength > 25 * 1024 * 1024) throw new Error("The artifact exceeds the 25 MiB preview limit.");
+      return { data: data.toString("base64"), contentType: res.headers.get("content-type") || "image/jpeg" };
+    }
     case "openrindFetchCollector": {
       const endpointPath = String(args[0] || "/stats");
       const passedCollector = String(args[1] || "").trim();
@@ -3955,21 +3991,24 @@ async function handleDesktopInvoke(event, command, ...args) {
             const targetSpansUrl = process.env.HALOOP_SPANS_URL?.trim() || (collectorBase ? `${collectorBase}/spans` : "");
             const targetEventsUrl = collectorBase ? `${collectorBase}/internal/capture/events` : "";
             if (!targetSpansUrl && !targetEventsUrl) {
-              return;
+              throw new Error("No Haloop collector URL is configured.");
             }
+            const failures = [];
             const adminToken = (await openrindCredentials.getCredential("w8AdminToken").catch(() => null)) || process.env.ADMIN_TOKEN?.trim() || "";
             const collectorToken = await resolveW8CollectorToken();
             const adminHeaders = {
               ...(adminToken ? { Authorization: `Bearer ${adminToken}`, "X-Admin-Token": adminToken } : {}),
               ...(collectorToken ? { "X-W8-Haloop-Collector-Token": collectorToken } : {}),
             };
-            // /internal/capture/* authenticates a registered producer token
-            // (server-side W8_CAPTURE_PRODUCERS_JSON), not the admin token.
-            const producerToken = (await openrindCredentials.getCredential("w8CaptureProducerToken").catch(() => null)) || process.env.HALOOP_CAPTURE_PRODUCER_TOKEN?.trim() || "";
+            // /internal/capture/* accepts a person key, its sandbox child, or
+            // a registered producer token; admin credentials are not required.
+            const producerToken = (await openrindCredentials.getCredential("w8CaptureProducerToken").catch(() => null)) || process.env.HALOOP_CAPTURE_PRODUCER_TOKEN?.trim() || collectorToken || "";
 
             const logHttpFailure = async (label, res) => {
               const snippet = await res.text().then((text) => text.slice(0, 300)).catch(() => "");
-              console.warn(`[DemonstrationRecorder] ${label}: HTTP ${res.status}${snippet ? ` — ${snippet}` : ""}`);
+              const message = `${label}: HTTP ${res.status}${snippet ? ` — ${snippet}` : ""}`;
+              failures.push(message);
+              console.warn(`[DemonstrationRecorder] ${message}`);
             };
 
             const spansBatch = [];
@@ -4032,6 +4071,7 @@ async function handleDesktopInvoke(event, command, ...args) {
                 });
                 if (!res.ok) await logHttpFailure("Spans POST rejected", res);
               } catch (err) {
+                failures.push(`Failed to post spans: ${err instanceof Error ? err.message : String(err)}`);
                 console.warn("[DemonstrationRecorder] Failed to post spans to Haloop:", err);
               }
             }
@@ -4040,7 +4080,9 @@ async function handleDesktopInvoke(event, command, ...args) {
             // human_action and screen_observation already flow as AGENT spans
             // above and are not valid /internal/capture/events types.
             if (targetEventsUrl && !producerToken) {
-              console.warn("[DemonstrationRecorder] Skipping capture evidence events: no producer token configured. Set the w8CaptureProducerToken credential or HALOOP_CAPTURE_PRODUCER_TOKEN.");
+              const message = "Capture evidence events were not uploaded: no person or producer key is configured.";
+              failures.push(message);
+              console.warn(`[DemonstrationRecorder] ${message}`);
             } else if (targetEventsUrl) {
               for (const record of bundle.records) {
                 if (!EVIDENCE_EVENT_KINDS.has(record?.kind)) continue;
@@ -4063,6 +4105,7 @@ async function handleDesktopInvoke(event, command, ...args) {
                   });
                   if (!res.ok) await logHttpFailure(`Evidence event ${data.type} (${eventPayload.event_id}) rejected`, res);
                 } catch (err) {
+                  failures.push(`Failed to post evidence event ${data.type}: ${err instanceof Error ? err.message : String(err)}`);
                   console.warn(`[DemonstrationRecorder] Failed to post evidence event ${data.type}:`, err);
                 }
               }
@@ -4086,9 +4129,13 @@ async function handleDesktopInvoke(event, command, ...args) {
                   });
                   if (!res.ok) await logHttpFailure(`Artifact ${item.originalName || hash} POST rejected`, res);
                 } catch (err) {
+                  failures.push(`Failed to sync artifact ${item.originalName || hash}: ${err instanceof Error ? err.message : String(err)}`);
                   console.warn("[DemonstrationRecorder] Failed to sync artifact:", err);
                 }
               }
+            }
+            if (failures.length > 0) {
+              throw new Error(failures.slice(0, 5).join("; "));
             }
           },
         });

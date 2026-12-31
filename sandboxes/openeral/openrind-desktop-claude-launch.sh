@@ -93,6 +93,9 @@ if ! printf '%s' "$session_context" | grep -Eq '^v1\.[0-9a-f]{32}\.[1-9][0-9]{9,
   exit 64
 fi
 export OPENRIND_HALOOP_SESSION_CONTEXT="$session_context"
+if [ "$session_id" != auto ]; then
+  export OPENRIND_HALOOP_SESSION_ID="$session_id"
+fi
 unset session_context marker_remainder marker
 
 case "$session_id" in
@@ -215,17 +218,7 @@ elif [ "${OPENRIND_SHELL_AGENT:-}" = "openclaw" ]; then
   export ANTHROPIC_BASE_URL="http://127.0.0.1:8785"
   export OPENRIND_GATEWAY_BASE_URL="http://127.0.0.1:8785"
 
-  # Start the in-sandbox Haloop agent proxy if needed
-  if [ -f /opt/openrind-shell/haloop-agent-proxy.mjs ] && ! pgrep -f "haloop-agent-proxy.mjs" >/dev/null 2>&1; then
-    nohup /usr/bin/node /opt/openrind-shell/haloop-agent-proxy.mjs </dev/null >"$RUNTIME_DIR/proxy.log" 2>&1 &
-    for _i in $(seq 1 30); do
-      if curl -s -o /dev/null http://127.0.0.1:8785/healthz 2>/dev/null; then
-        break
-      fi
-      sleep 0.05
-    done
-  fi
-
+  # The FUSE-aware wrapper owns exactly one proxy and its normal shutdown.
   if [ -f /opt/openrind-shell/configure-openclaw-fuse.mjs ]; then
     HOME="$OPENRIND_SHELL_OPENCLAW_HOME" /usr/bin/node /opt/openrind-shell/configure-openclaw-fuse.mjs >/dev/null 2>&1 || true
   fi
@@ -245,10 +238,11 @@ elif [ "${OPENRIND_SHELL_AGENT:-}" = "codex" ]; then
   export HOME="${OPENRIND_SHELL_CODEX_HOME}"
   mkdir -p "$CODEX_HOME/.codex"
 
-  # Restart in-sandbox proxy to ensure latest proxy handlers are running
-  pkill -f "haloop-agent-proxy.mjs" >/dev/null 2>&1 || true
+  # Codex owns one proxy for this launch and closes it after the agent exits.
+  CODEX_PROXY_PID=""
   if [ -f /opt/openrind-shell/haloop-agent-proxy.mjs ]; then
     nohup /usr/bin/node /opt/openrind-shell/haloop-agent-proxy.mjs </dev/null >"$RUNTIME_DIR/proxy.log" 2>&1 &
+    CODEX_PROXY_PID=$!
     for _i in $(seq 1 30); do
       if curl -s -o /dev/null http://127.0.0.1:8785/healthz 2>/dev/null; then
         break
@@ -298,17 +292,7 @@ else
   export HOME="${OPENRIND_SHELL_CLAUDE_HOME}"
   node /opt/openrind-shell/configure-haloop.mjs >/dev/null 2>&1 || true
 
-  # Start the in-sandbox Haloop agent proxy if needed so Claude accepts both OpenRouter and Anthropic keys
-  if [ -f /opt/openrind-shell/haloop-agent-proxy.mjs ] && ! pgrep -f "haloop-agent-proxy.mjs" >/dev/null 2>&1; then
-    nohup /usr/bin/node /opt/openrind-shell/haloop-agent-proxy.mjs </dev/null >"$RUNTIME_DIR/proxy.log" 2>&1 &
-    for _i in $(seq 1 30); do
-      if curl -s -o /dev/null http://127.0.0.1:8785/healthz 2>/dev/null; then
-        break
-      fi
-      sleep 0.05
-    done
-  fi
-
+  # The FUSE-aware wrapper owns exactly one proxy and its normal shutdown.
   export ANTHROPIC_BASE_URL="http://127.0.0.1:8785"
   for s_file in "$HOME/.claude/settings.json" "/sandbox/claude-home/.claude/settings.json"; do
     if [ -f "$s_file" ]; then
@@ -330,6 +314,26 @@ else
   else
     set -- /usr/local/bin/claude --session-id "$session_id"
   fi
+fi
+
+if [ "${OPENRIND_SHELL_AGENT:-}" = "codex" ] && [ -n "${CODEX_PROXY_PID:-}" ]; then
+  /usr/local/bin/openrind-pty-bridge.py --framed "$@" &
+  codex_child=$!
+  forward_codex_int() { kill -INT "$codex_child" 2>/dev/null || true; }
+  forward_codex_term() { kill -TERM "$codex_child" 2>/dev/null || true; }
+  forward_codex_hup() { kill -HUP "$codex_child" 2>/dev/null || true; }
+  trap forward_codex_int INT
+  trap forward_codex_term TERM
+  trap forward_codex_hup HUP
+  set +e
+  while true; do
+    wait "$codex_child"
+    codex_status=$?
+    kill -0 "$codex_child" 2>/dev/null || break
+  done
+  kill "$CODEX_PROXY_PID" 2>/dev/null || true
+  wait "$CODEX_PROXY_PID" 2>/dev/null || true
+  exit "$codex_status"
 fi
 
 exec /usr/local/bin/openrind-pty-bridge.py --framed "$@"

@@ -794,3 +794,33 @@ describe('collector resolution', () => {
     });
   });
 });
+
+
+describe('person-key trace sharing', () => {
+  it('prefers the person key over a legacy admin token', async () => {
+    const dir = makeTempDir();
+    const file = join(dir, 't.cleaned.jsonl');
+    writeFileSync(file, '{"seq":1,"role":"user","text":"Fix it"}\n');
+    let authorization: string | null = null;
+    const fakeFetch = (async (_url: unknown, init?: RequestInit) => {
+      authorization = new Headers(init?.headers).get('authorization');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 't1', url: 'http://collector.example/traces/t1' }),
+      } as Response;
+    }) as typeof fetch;
+
+    const result = await uploadTrace({
+      file,
+      title: 'Person-owned share',
+      publish: false,
+      baseUrl: 'http://collector.example',
+      fetchImpl: fakeFetch,
+      env: { W8_COLLECTOR_TOKEN: 'w8c_person', W8_ADMIN_TOKEN: 'stale-admin' },
+    });
+
+    expect(result.published).toBe(false);
+    expect(authorization).toBe('Bearer w8c_person');
+  });
+});

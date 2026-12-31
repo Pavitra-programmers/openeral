@@ -74,8 +74,7 @@ stored in that run folder's `artifacts/` subfolder.
 
 **Automated Haloop upload:** when an explicit collector URL and token are configured
 (`OPENRIND_CTF_COLLECTOR_URL`, `HALOOP_COLLECTOR_URL`, or `W8_COLLECTOR_URL`, plus
-`W8_CAPTURE_PRODUCER_TOKEN`, `HALOOP_CAPTURE_TOKEN`, or the stored admin/producer
-token), the agent automatically uploads the finished run at the end of each run
+`W8_COLLECTOR_TOKEN` person key, a `W8_SANDBOX_KEY` child, or a registered producer token), the agent automatically uploads the finished run at the end of each run
 under the project name `<id>-YYYY-MM-DD-HH-MM-SS`:
 1. All three trace files and every screenshot in `artifacts/` to `POST /artifacts`.
 2. `AGENT`, `LLM`, and `TOOL` spans to `POST /spans`, populating

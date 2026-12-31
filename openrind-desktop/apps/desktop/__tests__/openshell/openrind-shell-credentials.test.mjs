@@ -386,3 +386,13 @@ test("Haloop profile registration rejects unsupported agents", async () => {
     /Claude, OpenClaw, Codex, and OpenHands only/,
   );
 });
+
+
+test("setCredential: requires HTTPS for non-loopback Haloop URLs", async () => {
+  await assert.rejects(
+    () => creds.setCredential("haloopGatewayUrl", "http://gateway.example.com"),
+    /HTTPS is required except on loopback/,
+  );
+  await creds.setCredential("haloopGatewayUrl", "http://127.0.0.1:8787");
+  assert.equal(await creds.getCredential("haloopGatewayUrl"), "http://127.0.0.1:8787");
+});

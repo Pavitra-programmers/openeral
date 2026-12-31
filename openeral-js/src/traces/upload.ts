@@ -67,6 +67,7 @@ function resolveTraceToken(token?: string, env: NodeJS.ProcessEnv = process.env)
   return (
     token?.trim() ||
     env.OPENRIND_TRACES_TOKEN?.trim() ||
+    env.W8_COLLECTOR_TOKEN?.trim() ||
     env.W8_ADMIN_TOKEN?.trim() ||
     env.ADMIN_TOKEN?.trim() ||
     ''
@@ -262,7 +263,7 @@ export async function uploadTrace(options: UploadOptions): Promise<TraceUploadRe
       );
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`collector authorization failed with HTTP ${res.status}; check the w8 admin token`);
+      throw new Error(`collector authorization failed with HTTP ${res.status}${detail ? `: ${detail}` : '; provide a valid person, checker, or service token for this route'}`);
     }
     throw new Error(`collector upload failed with HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
   }

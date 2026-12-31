@@ -249,3 +249,19 @@ test("parseMaskRegions accepts JSON config and drops invalid entries", () => {
   assert.deepEqual(parseMaskRegions(undefined), []);
   assert.deepEqual(parseMaskRegions('[{"x":0,"y":0,"w":0,"h":40},{"x":"a","y":0,"w":1,"h":1}]'), []);
 });
+
+
+test("stop reports collector rejection instead of success", async () => {
+  const recorder = new DemonstrationRecorder({
+    getMainWindow: () => null,
+    getActiveWindow: () => ({ title: "Test", process: "TEST", trusted: true }),
+    postCollectorEvents: async () => {
+      throw new Error("collector HTTP 401: unauthorized");
+    },
+  });
+  await recorder.start({ taskTitle: "Rejected upload" });
+  const result = await recorder.stop();
+  assert.equal(result.success, false);
+  assert.equal(result.transmitted, false);
+  assert.match(result.error, /401/);
+});

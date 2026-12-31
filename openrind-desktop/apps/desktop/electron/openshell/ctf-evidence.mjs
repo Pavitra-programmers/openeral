@@ -16,8 +16,8 @@
  * Configuration (env, first match wins):
  *   collector URL: overrides.collectorUrl, OPENRIND_CTF_COLLECTOR_URL,
  *     HALOOP_COLLECTOR_URL, or W8_COLLECTOR_URL; never derived from the gateway
- *   producer token: W8_CAPTURE_PRODUCER_TOKEN, HALOOP_CAPTURE_TOKEN,
- *     overrides.producerToken, overrides.adminToken, ADMIN_TOKEN
+ *   authentication: person key from W8_COLLECTOR_TOKEN, then producer token,
+ *     W8_CAPTURE_PRODUCER_TOKEN, HALOOP_CAPTURE_TOKEN, or legacy admin token
  *   project: OPENRIND_CTF_PROJECT, OPENRIND_CAPTURE_PROJECT, overrides.project
  *     (the per-run `<ctf-name-date-time>` folder name), or "openrind-ctf"
  */
@@ -60,15 +60,17 @@ export function resolveCtfCaptureConfig(env = process.env, overrides = {}) {
     "",
   ).trim().replace(/\/+$/, "");
 
+  const collectorToken = String(overrides.collectorToken || env.W8_COLLECTOR_TOKEN || "").trim();
+  const personKey = String(overrides.personKey || collectorToken).trim();
   const token = (
+    personKey ||
+    overrides.producerToken ||
     env.W8_CAPTURE_PRODUCER_TOKEN ||
     env.HALOOP_CAPTURE_TOKEN ||
-    overrides.producerToken ||
     overrides.adminToken ||
     env.ADMIN_TOKEN ||
     ""
   ).trim();
-  const collectorToken = String(overrides.collectorToken || env.W8_COLLECTOR_TOKEN || "").trim();
   const project = (
     env.OPENRIND_CTF_PROJECT ||
     env.OPENRIND_CAPTURE_PROJECT ||
@@ -86,7 +88,7 @@ async function postJson(url, body, headers = {}) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
-  if (!res.ok) {
+  if (!res.ok && res.status !== 409) {
     const text = await res.text().catch(() => "");
     throw new Error(`HTTP ${res.status} from ${url}: ${text.slice(0, 300)}`);
   }
@@ -301,12 +303,14 @@ export function buildCtfRunSpans({
     const completionTokens = Number(usage.completion_tokens ?? usage.output_tokens);
     const totalTokens = Number(usage.total_tokens ?? (Number.isFinite(promptTokens) && Number.isFinite(completionTokens) ? promptTokens + completionTokens : NaN));
     const latencyMs = Math.max(0, Math.round((callEnd - callStart) * 1000));
+    const callId = sanitizeIdentifier(call.callId || `${runId}-call-${call.turn ?? i + 1}-${call.attempt ?? 1}`, `${runId}-call-${i + 1}`);
+    const callSpanId = stableHexId(`ctf-llm:${callId}`, 16);
     spans.push({
       kind: "LLM",
       name: `openrind-ctf.llm.turn-${call.turn ?? i + 1}`,
       project,
       trace_id: traceId,
-      span_id: stableHexId(`ctf-llm:${runId}:${i}`, 16),
+      span_id: callSpanId,
       parent_span_id: rootSpanId,
       session_id: sessionId,
       service_name: "openrind-ctf",
@@ -335,6 +339,8 @@ export function buildCtfRunSpans({
         "w8.episode.id": sessionId,
         "w8.episode.generation_ordinal": i + 1,
         "openrind.run_id": runId,
+        "openrind.call_id": callId,
+        "inference.request_id": callId,
         "openrind.harness": trajectory?.harness || CTF_HARNESS_ID,
         "w8.opsd.action_encoding": combined.projected ? "json_action_projected" : "native_tool_calls",
         ...(!accepted && !trajectory?.stopped ? {
@@ -352,13 +358,18 @@ export function buildCtfRunSpans({
     const screenshotArtifact = step.screenshot?.artifact_id
       ? artifacts.find((a) => a.artifactId === step.screenshot.artifact_id)
       : (step.screenshot?.path ? artifactByName.get(String(step.screenshot.path).split(/[\\/]/).pop()) : null);
+    const matchingCall = modelCalls.findLast((call) => call.turn === (step.number ?? i + 1));
+    const matchingCallId = matchingCall
+      ? sanitizeIdentifier(matchingCall.callId || `${runId}-call-${matchingCall.turn ?? 1}-${matchingCall.attempt ?? 1}`, `${runId}-call`)
+      : null;
+    const toolStepId = sanitizeIdentifier(step.toolStepId || `${runId}-tool-${step.number ?? i + 1}`, `${runId}-tool-${i + 1}`);
     spans.push({
       kind: "TOOL",
       name: step.tool === "submit" ? "openrind-ctf.submit" : `openrind-ctf.browser.${step.action?.action || "action"}`,
       project,
       trace_id: traceId,
-      span_id: stableHexId(`ctf-step:${runId}:${step.number ?? i + 1}`, 16),
-      parent_span_id: rootSpanId,
+      span_id: stableHexId(`ctf-step:${toolStepId}`, 16),
+      parent_span_id: matchingCallId ? stableHexId(`ctf-llm:${matchingCallId}`, 16) : rootSpanId,
       session_id: sessionId,
       service_name: "openrind-ctf",
       start: stepStart,
@@ -374,6 +385,8 @@ export function buildCtfRunSpans({
         "tool.name": step.tool === "submit" ? "submit_flag" : `browser_${step.action?.action || "action"}`,
         "openrind.step.number": step.number ?? i + 1,
         "openrind.run_id": runId,
+        "openrind.tool_step_id": toolStepId,
+        ...(matchingCallId ? { "openrind.call_id": matchingCallId } : {}),
         ...(screenshotArtifact ? {
           "screenshot.artifact_id": screenshotArtifact.artifactId,
           "screenshot.sha256": screenshotArtifact.sha256,

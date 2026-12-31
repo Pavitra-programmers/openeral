@@ -38,6 +38,7 @@ def test_scoped_header_sync_and_async(transport, monkeypatch, url, expected):
         if expected:
             assert request.headers.get('x-api-key') == 'test-cred'
             assert request.headers.get('authorization') == 'Bearer test-cred'
+            assert CONTEXT not in request.headers.get('x-w8-haloop-metadata', '')
         return httpx.Response(200, json={})
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         client.post(url, headers={'x-openrind-haloop-session': 'untrusted'})
@@ -150,3 +151,18 @@ def test_custom_gateway_url_attaches_session_header():
         with httpx.Client(transport=httpx.MockTransport(respond)) as client:
             client.post('http://136.123.45.67:8787/v1/chat/completions')
             client.post('http://136.123.45.67:8787/v1/messages')
+
+
+
+def test_https_gateway_default_port_and_base_path_are_preserved():
+    base_url = adapter.normalize_gateway_url('https://gateway.example.com:443/proxy/v1/chat/completions')
+    assert base_url == 'https://gateway.example.com:443/proxy'
+
+    def respond(request):
+        assert request.headers.get('x-openrind-haloop-session') == CONTEXT
+        return httpx.Response(200, json={})
+
+    with patch.object(httpx.Client, 'send', httpx.Client.send):
+        adapter.install_session_transport(CONTEXT, base_url)
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            client.post('https://gateway.example.com/proxy/v1/messages')

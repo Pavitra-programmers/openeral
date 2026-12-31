@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { getCredential } from "./openrind-shell-credentials.mjs";
 import {
   ensureHaloopRuntime,
+  isRemoteGateway,
   resolveHaloopUpstreamApiKey,
   restoreHaloopIncumbentRoute,
   revokeHaloopIntegration,
@@ -47,15 +48,18 @@ export async function prepareEffectiveFusePolicyPath(customGatewayUrl, customCol
   const basePolicyPath = resolveFusePolicyPath();
   if (!basePolicyPath) return null;
 
-  const urls = [customGatewayUrl, customCollectorUrl].filter(Boolean);
+  const urls = [
+    { raw: customGatewayUrl, kind: "gateway" },
+    { raw: customCollectorUrl, kind: "collector" },
+  ].filter(({ raw }) => Boolean(raw));
   const newEndpoints = [];
-  for (const raw of urls) {
+  for (const { raw, kind } of urls) {
     try {
       const u = new URL(raw);
       const host = u.hostname;
       const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
       if (host && host !== "127.0.0.1" && host !== "localhost" && host !== "host.openshell.internal") {
-        newEndpoints.push({ host, port });
+        newEndpoints.push({ host, port, kind, basePath: u.pathname.replace(/\/+$/, "") });
       }
     } catch {}
   }
@@ -72,23 +76,26 @@ export async function prepareEffectiveFusePolicyPath(customGatewayUrl, customCol
   }
 
   let endpointBlocks = "";
-  for (const { host, port } of newEndpoints) {
+  for (const { host, port, kind, basePath } of newEndpoints) {
+    const rules = kind === "collector" ? `
+          - allow: { method: POST, path: "${basePath}/spans" }
+          - allow: { method: POST, path: "${basePath}/artifacts" }
+          - allow: { method: POST, path: "${basePath}/internal/capture/events" }
+          - allow: { method: POST, path: "${basePath}/internal/capture/tool-output" }` : `
+          - allow: { method: POST, path: "${basePath}/v1/messages" }
+          - allow: { method: POST, path: "${basePath}/v1/messages/count_tokens" }
+          - allow: { method: POST, path: "${basePath}/v1/chat/completions" }
+          - allow: { method: POST, path: "${basePath}/chat/completions" }
+          - allow: { method: POST, path: "${basePath}/v1/responses" }
+          - allow: { method: GET, path: "${basePath}/v1/models" }
+          - allow: { method: GET, path: "${basePath}/health" }
+          - allow: { method: GET, path: "${basePath}/healthz" }`;
     endpointBlocks += `
       - host: ${host}
         port: ${port}
         protocol: rest
         enforcement: enforce
-        rules:
-          - allow: { method: POST, path: "/v1/messages" }
-          - allow: { method: POST, path: "/v1/messages/count_tokens" }
-          - allow: { method: POST, path: "/v1/chat/completions" }
-          - allow: { method: POST, path: "/chat/completions" }
-          - allow: { method: POST, path: "/v1/responses" }
-          - allow: { method: GET, path: "/v1/models" }
-          - allow: { method: GET, path: "/health" }
-          - allow: { method: GET, path: "/healthz" }
-          - allow: { method: POST, path: "/**" }
-          - allow: { method: GET, path: "/**" }`;
+        rules:${rules}`;
   }
 
   let modified = baseContent;
@@ -105,7 +112,8 @@ export async function prepareEffectiveFusePolicyPath(customGatewayUrl, customCol
     );
   }
 
-  const generatedPath = path.join(os.tmpdir(), "openrind-fuse-policy-effective.yaml");
+  const policyHash = createHash("sha256").update(modified).digest("hex").slice(0, 16);
+  const generatedPath = path.join(os.tmpdir(), `openrind-fuse-policy-${policyHash}.yaml`);
   try {
     await writeFile(generatedPath, modified, "utf8");
     return generatedPath;
@@ -248,66 +256,37 @@ endpoints:
       - allow: { method: POST, path: "/v1/messages/count_tokens" }
       - allow: { method: POST, path: "/v1/chat/completions" }
       - allow: { method: POST, path: "/chat/completions" }
-  - host: host.openshell.internal
-    port: 8788
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: { method: POST, path: "/v1/messages" }
-      - allow: { method: POST, path: "/v1/messages/count_tokens" }
-      - allow: { method: POST, path: "/v1/chat/completions" }
-      - allow: { method: POST, path: "/chat/completions" }
-  - host: 136.112.93.84
-    port: 8787
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: { method: POST, path: "/v1/messages" }
-      - allow: { method: POST, path: "/v1/messages/count_tokens" }
-      - allow: { method: POST, path: "/v1/chat/completions" }
-      - allow: { method: POST, path: "/chat/completions" }
       - allow: { method: POST, path: "/v1/responses" }
       - allow: { method: GET, path: "/v1/models" }
-      - allow: { method: GET, path: "/health" }
-      - allow: { method: GET, path: "/healthz" }
-  - host: 136.112.93.84
-    port: 8788
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: { method: POST, path: "/v1/messages" }
-      - allow: { method: POST, path: "/v1/messages/count_tokens" }
-      - allow: { method: POST, path: "/v1/chat/completions" }
-      - allow: { method: POST, path: "/chat/completions" }
       - allow: { method: GET, path: "/health" }
       - allow: { method: GET, path: "/healthz" }
 binaries: [/usr/bin/claude, /usr/local/bin/claude, /usr/local/bin/claude-real, /usr/local/bin/openrind-openclaw-agent, /usr/local/bin/openrind-openhands-agent, /usr/local/bin/codex, /usr/bin/codex, /usr/bin/node]
 `;
 
 export async function ensureHaloopProfileImported() {
-  const profilePath = "/home/banker/.local/state/openrind-desktop/fuse-gateway/haloop-anthropic.yaml";
+  const profilePath = "/home/banker/.config/openrind-desktop/fuse-gateway/haloop-anthropic.yaml";
   const storedGateway = (await getCredential("haloopGatewayUrl").catch(() => null)) || process.env.HALOOP_GATEWAY_URL?.trim();
-  const storedCollector = (await getCredential("haloopCollectorUrl").catch(() => null)) || process.env.HALOOP_COLLECTOR_URL?.trim() || process.env.W8_COLLECTOR_URL?.trim();
   let dynamicEndpoints = "";
-  for (const endpoint of [storedGateway, storedCollector].filter(Boolean)) {
+  for (const endpoint of [storedGateway].filter(Boolean)) {
     try {
       const u = new URL(endpoint);
       const host = u.hostname;
       const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      const basePath = u.pathname.replace(/\/+$/, "");
       dynamicEndpoints += `
   - host: ${host}
     port: ${port}
     protocol: rest
     enforcement: enforce
     rules:
-      - allow: { method: POST, path: "/v1/messages" }
-      - allow: { method: POST, path: "/v1/messages/count_tokens" }
-      - allow: { method: POST, path: "/v1/chat/completions" }
-      - allow: { method: POST, path: "/chat/completions" }
-      - allow: { method: POST, path: "/v1/responses" }
-      - allow: { method: GET, path: "/v1/models" }
-      - allow: { method: GET, path: "/health" }
-      - allow: { method: GET, path: "/healthz" }
+      - allow: { method: POST, path: "${basePath}/v1/messages" }
+      - allow: { method: POST, path: "${basePath}/v1/messages/count_tokens" }
+      - allow: { method: POST, path: "${basePath}/v1/chat/completions" }
+      - allow: { method: POST, path: "${basePath}/chat/completions" }
+      - allow: { method: POST, path: "${basePath}/v1/responses" }
+      - allow: { method: GET, path: "${basePath}/v1/models" }
+      - allow: { method: GET, path: "${basePath}/health" }
+      - allow: { method: GET, path: "${basePath}/healthz" }
 `;
     } catch {}
   }
@@ -458,6 +437,15 @@ async function ensureHaloopProvider(providerName, clientToken, onProgress) {
       `OpenShell Haloop provider configuration failed: ${(configured.stderr || configured.stdout).trim() || `exit ${configured.exitCode}`}`,
     );
   }
+  const bearerConfigured = await runFuseOpenShell(
+    ["provider", "update", providerName, "--credential", "OPENAI_API_KEY"],
+    { ensure: false, env, timeout: 20_000 },
+  );
+  if (bearerConfigured.exitCode !== 0) {
+    throw new Error(
+      `OpenShell Haloop Bearer credential configuration failed: ${(bearerConfigured.stderr || bearerConfigured.stdout).trim() || `exit ${bearerConfigured.exitCode}`}`,
+    );
+  }
   return { replaced };
 }
 
@@ -533,7 +521,7 @@ async function prepareRequiredHaloop({
   });
   const provider = await ensureHaloopProvider(
     runtime.providerName,
-    runtime.clientToken,
+    isRemoteGateway(runtime.endpoint) ? anthropicApiKey : runtime.clientToken,
     onProgress,
   );
   return { ...runtime, replaced: Boolean(provider.replaced) };
@@ -1515,40 +1503,13 @@ export async function waitCurrentSessionMarkerConsumed(name, _env, timeoutMs = 5
 export async function updateSandboxPolicyForGateway(sandboxName, gatewayUrl, collectorUrl) {
   if (!sandboxName) return;
   const generatedPolicyPath = await prepareEffectiveFusePolicyPath(gatewayUrl, collectorUrl);
-  if (generatedPolicyPath) {
-    const wslPolicyPath = toWslPath(generatedPolicyPath);
-    await runFuseOpenShell([
-      "policy", "set", sandboxName, "--policy", wslPolicyPath,
-    ], { ensure: false, timeout: 15_000 }).catch(() => null);
-
-    await runFuseOpenShell([
-      "policy", "set", "--global", "--policy", wslPolicyPath, "--yes",
-    ], { ensure: false, timeout: 15_000 }).catch(() => null);
-  }
-
-  const urls = [gatewayUrl, collectorUrl].filter(Boolean);
-  for (const rawUrl of urls) {
-    try {
-      const u = new URL(rawUrl);
-      const host = u.hostname;
-      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
-      if (host && host !== "127.0.0.1" && host !== "localhost" && host !== "host.openshell.internal") {
-        await runFuseOpenShell([
-          "policy", "update", sandboxName,
-          "--add-endpoint", `${host}:${port}:read-write:rest:enforce`,
-          "--add-allow", `${host}:${port}:POST:/**`,
-          "--add-allow", `${host}:${port}:GET:/**`,
-          "--binary", "/usr/bin/claude",
-          "--binary", "/usr/local/bin/claude",
-          "--binary", "/usr/local/bin/claude-real",
-          "--binary", "/usr/local/bin/openrind-openclaw-agent",
-          "--binary", "/usr/local/bin/openrind-openhands-agent",
-          "--binary", "/usr/local/bin/codex",
-          "--binary", "/usr/bin/codex",
-          "--binary", "/usr/bin/node",
-        ], { ensure: false, timeout: 15_000 }).catch(() => null);
-      }
-    } catch {}
+  if (!generatedPolicyPath) return;
+  const wslPolicyPath = toWslPath(generatedPolicyPath);
+  const result = await runFuseOpenShell([
+    "policy", "set", sandboxName, "--policy", wslPolicyPath,
+  ], { ensure: false, timeout: 15_000 });
+  if (result.exitCode !== 0) {
+    throw new Error(`Could not install the sandbox network policy: ${(result.stderr || result.stdout).trim() || `exit ${result.exitCode}`}`);
   }
 }
 
