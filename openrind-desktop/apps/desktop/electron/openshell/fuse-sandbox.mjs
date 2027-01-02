@@ -24,9 +24,11 @@ import {
   buildFuseWslEnv,
   FUSE_CANDIDATE_IMAGES,
   FUSE_IMAGE,
+  FUSE_PACKAGED_IMAGE,
   FUSE_IMAGE_PULL_POLICY,
   runFuseOpenShell,
 } from "./fuse-runtime.mjs";
+import { downloadLatestBrowserPodImage, downloadLatestFuseImage, FUSE_IMAGE_CONTRACT } from "./runtime-images.mjs";
 import { DISTRO_NAME, decodeWslOutput, ensureDistroRunning, ensureWslKeepalive, toWslPath, wslRun, wslSpawn } from "./wsl.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -122,7 +124,7 @@ export async function prepareEffectiveFusePolicyPath(customGatewayUrl, customCol
   }
 }
 
-const IMAGE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys";
+const IMAGE_CONTRACT = FUSE_IMAGE_CONTRACT;
 const SESSION_MARKER = "/var/lib/openrind-shell/runtime/desktop-session";
 const CLAUDE_HOME_MOUNT = "/sandbox/claude-home";
 const CLAUDE_HOME_VOLUME_PREFIX = "openrind-claude-home-";
@@ -695,7 +697,35 @@ async function resolveImageDigest(image) {
   return /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : "";
 }
 
+async function existingFuseSandboxMatchesImage(name, imageDigest) {
+  if (!imageDigest) return true;
+  const container = await wslRun(
+    ["-d", DISTRO_NAME, "--", "docker", "ps", "-q", "-f", `name=${name}`],
+    { timeout: 10_000 },
+  ).catch(() => null);
+  const containerId = container?.stdout?.trim().split(/\s+/)[0];
+  if (!containerId) return false;
+  const inspected = await wslRun(
+    ["-d", DISTRO_NAME, "--", "docker", "container", "inspect", containerId, "--format", "{{.Image}}"],
+    { timeout: 10_000 },
+  ).catch(() => null);
+  return inspected?.stdout.trim() === imageDigest;
+}
+
 async function requireFuseImage(onProgress) {
+  const pullPolicy = FUSE_IMAGE_PULL_POLICY.toLowerCase();
+  if (pullPolicy === "always") {
+    try {
+      await downloadLatestFuseImage({
+        image: FUSE_IMAGE === "openrind-shell-fuse:local" ? FUSE_PACKAGED_IMAGE : FUSE_IMAGE,
+        onProgress,
+      });
+      return "openrind-shell-fuse:local";
+    } catch {
+      onProgress?.({ phase: "image", message: "Latest sandbox download failed; checking the installed image…" });
+    }
+  }
+
   // 1. Check if openrind-shell-fuse:local is already present in Docker
   const localInspect = await inspectFuseImage("openrind-shell-fuse:local");
   if (localInspect.exitCode === 0 && localInspect.stdout.trim() === IMAGE_CONTRACT) {
@@ -703,7 +733,7 @@ async function requireFuseImage(onProgress) {
   }
 
   // 2. Try candidate GHCR remote images
-  if (FUSE_IMAGE_PULL_POLICY.toLowerCase() !== "never") {
+  if (pullPolicy !== "never" && pullPolicy !== "always") {
     for (const remoteCandidate of FUSE_CANDIDATE_IMAGES) {
       if (remoteCandidate.endsWith(":local")) continue;
       onProgress?.({
@@ -1001,6 +1031,7 @@ async function provisionOpenrindShellSandbox(options) {
     if (
       !replaced &&
       /^ready$/i.test(existing.phase) &&
+      (await existingFuseSandboxMatchesImage(name, imageDigest)) &&
       (await existingFuseSandboxIsWritable(name, agent))
     ) {
       await ensureBrowserPod(name, onProgress);
@@ -1145,19 +1176,42 @@ export async function ensureBrowserPod(sandboxName, onProgress) {
   const shortPodName = sandboxName && sandboxName.length > 8 ? `openrind-browser-pod-${sandboxName.slice(0, 8)}` : null;
   onProgress?.({ phase: "browser-pod", message: `Confirming Chromium browser pod (${podName}) is ready…` });
 
-  const check = await wslRun([
-    "-d",
-    DISTRO_NAME,
-    "--",
-    "docker",
-    "ps",
-    "--filter",
-    `name=^/${podName}$`,
-    "--format",
-    "{{.Names}}",
-  ], { timeout: 10_000 }).catch(() => null);
+  let latestPodImage = null;
+  let browserPullAttempted = false;
+  try {
+    browserPullAttempted = true;
+    latestPodImage = await downloadLatestBrowserPodImage({ onProgress });
+  } catch {
+    onProgress?.({ phase: "browser-pod", message: "Latest browser download failed; checking the installed image…" });
+  }
 
-  const running = check?.exitCode === 0 && check.stdout.includes(podName);
+  const [check, containerImage] = await Promise.all([
+    wslRun([
+      "-d",
+      DISTRO_NAME,
+      "--",
+      "docker",
+      "ps",
+      "--filter",
+      `name=^/${podName}$`,
+      "--format",
+      "{{.Names}}",
+    ], { timeout: 10_000 }).catch(() => null),
+    wslRun([
+      "-d",
+      DISTRO_NAME,
+      "--",
+      "docker",
+      "container",
+      "inspect",
+      podName,
+      "--format",
+      "{{.Image}}",
+    ], { timeout: 10_000 }).catch(() => null),
+  ]);
+
+  const running = check?.exitCode === 0 && check.stdout.includes(podName) &&
+    (!latestPodImage || containerImage?.stdout.trim() === latestPodImage.id);
   if (!running) {
     onProgress?.({ phase: "browser-pod", message: `Starting Chromium browser pod container (${podName})…` });
     await wslRun([
@@ -1176,8 +1230,9 @@ export async function ensureBrowserPod(sandboxName, onProgress) {
       "openrind-browser-pod:e2e",
     ];
 
-    let selectedPodImage = null;
+    let selectedPodImage = latestPodImage?.localImage ?? null;
     for (const img of BROWSER_POD_CANDIDATES) {
+      if (selectedPodImage) break;
       const checkImg = await wslRun(["-d", DISTRO_NAME, "--", "docker", "image", "inspect", img], { timeout: 10_000 }).catch(() => null);
       if (checkImg?.exitCode === 0) {
         selectedPodImage = img;
@@ -1185,7 +1240,7 @@ export async function ensureBrowserPod(sandboxName, onProgress) {
       }
     }
 
-    if (!selectedPodImage) {
+    if (!selectedPodImage && !browserPullAttempted) {
       onProgress?.({ phase: "browser-pod", message: `Pulling Chromium browser pod image (${BROWSER_POD_CANDIDATES[0]})…` });
       const pull = await wslRun(["-d", DISTRO_NAME, "--", "docker", "pull", BROWSER_POD_CANDIDATES[0]], { timeout: 10 * 60_000 }).catch(() => null);
       if (pull?.exitCode === 0) {

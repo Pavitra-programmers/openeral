@@ -68,6 +68,7 @@ import {
   wslRun,
 } from "./openshell/wsl.mjs";
 import { ensureManagedFuseGateway } from "./openshell/fuse-gateway.mjs";
+import { downloadLatestRuntimeImages } from "./openshell/runtime-images.mjs";
 import { createCtfService } from "./openshell/ctf-service.mjs";
 
 const ctfService = createCtfService();
@@ -2544,6 +2545,41 @@ async function handleDesktopInvoke(event, command, ...args) {
           `Could not open policy folder at ${dir}: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+    }
+    case "openshellDownloadLatestImages": {
+      if (openshellInstaller.promise) {
+        return { status: "running", lastEvent: openshellInstaller.lastEvent };
+      }
+      const ac = new AbortController();
+      openshellInstaller.abortController = ac;
+      openshellInstaller.status = "running";
+      openshellInstaller.lastEvent = { phase: "images", status: "starting" };
+      openshellInstaller.promise = downloadLatestRuntimeImages({
+        signal: ac.signal,
+        onProgress: (evt) => emitOpenShellInstallProgress(evt),
+      })
+        .then((result) => {
+          openshellInstaller.status = "ready";
+          emitOpenShellInstallProgress({
+            phase: "done",
+            status: "ready",
+            message: "Latest sandbox and browser images installed.",
+          });
+          return result;
+        })
+        .catch((err) => {
+          openshellInstaller.status = "failed";
+          emitOpenShellInstallProgress({
+            phase: "error",
+            status: "failed",
+            error: err?.message ?? String(err),
+          });
+        })
+        .finally(() => {
+          openshellInstaller.promise = null;
+          openshellInstaller.abortController = null;
+        });
+      return { status: "running" };
     }
     case "openshellInstallStart": {
       if (openshellInstaller.promise) {

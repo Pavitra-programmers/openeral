@@ -1189,6 +1189,7 @@ export function SettingsRoute() {
             actionBusy={openshellState.actionBusy}
             actionError={openshellState.actionError}
             onStartInstall={() => void openshellState.startInstall()}
+            onDownloadLatestImages={() => void openshellState.downloadLatestImages()}
             onCancelInstall={() => void openshellState.cancelInstall()}
             onRestartGateway={() => void openshellState.restartGateway()}
             onResetDistro={() => void openshellState.resetDistro()}

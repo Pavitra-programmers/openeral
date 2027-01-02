@@ -18,7 +18,7 @@ test("desktop image and runtime share the current PTY bridge contract", async ()
   ]);
   assert.match(dockerfile, /fuse-haloop-required-v30-sandbox-keys/);
   assert.match(dockerfile, /openrind-pty-bridge\.py/);
-  assert.match(sandbox, /IMAGE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys"/);
+  assert.match(sandbox, /IMAGE_CONTRACT = FUSE_IMAGE_CONTRACT/);
 });
 
 test("developer image builder targets the dedicated WSL daemon and validates FUSE runtime contracts", async () => {
@@ -772,13 +772,13 @@ test("Openrind security boundaries use sandbox keys, scoped policies, and authen
   assert.match(gateway, /guest_tls_cert = /);
   assert.match(gateway, /guest_tls_key = /);
   assert.match(gateway, /DNS:host\.openshell\.internal/);
-  assert.match(gateway, /CLI_MTLS_DIR = "\/home\/banker\/\.config\/openshell\/gateways\/openshell\/mtls"/);
+  assert.match(gateway, /CLI_CONFIG_DIR = "\/home\/banker\/\.config\/openshell"/);
   assert.match(gateway, /pkill -f '\^\$\{RUNTIME_DIR\}\/openshell-gateway/);
   assert.match(gateway, /pgrep -f '\^\$\{RUNTIME_DIR\}\/openshell-gateway/);
   assert.match(gateway, /gateway", "add", MANAGED_FUSE_GATEWAY_ENDPOINT/);
   assert.doesNotMatch(gateway, /nohup \$\{RUNTIME_DIR\}\/openshell-gateway/);
   assert.doesNotMatch(gateway, /User=root|chmod 666|chmod 777/);
-  assert.match(runtime, /sandbox@sha256:[0-9a-f]{64}/);
+  assert.match(runtime, /FUSE_PACKAGED_IMAGE = FUSE_REMOTE_IMAGE/);
   assert.doesNotMatch(sandbox, /policy", "set", "--global"|POST:\/\*\*|GET:\/\*\*/);
   for (const content of [policy, orchestratorPolicy]) {
     assert.doesNotMatch(content, /136\.112|136\.123|openrouter\.ai|api\.openai\.com/);
@@ -810,4 +810,29 @@ test("sandbox polling reuses a healthy gateway and launch errors keep diagnostic
   assert.match(terminal, /<details className=/);
   assert.match(terminal, /Technical details/);
   assert.match(terminal, /technicalDetails\.slice\(0, 8000\)/);
+});
+
+
+test("latest runtime images download automatically and through Settings", async () => {
+  const [images, runtime, sandbox, installer, main, state, view, route] = await Promise.all([
+    source("openrind-desktop/apps/desktop/electron/openshell/runtime-images.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-runtime.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/fuse-sandbox.mjs"),
+    source("openrind-desktop/apps/desktop/electron/openshell/installer.mjs"),
+    source("openrind-desktop/apps/desktop/electron/main.mjs"),
+    source("openrind-desktop/apps/app/src/react-app/domains/settings/state/openshell-state.ts"),
+    source("openrind-desktop/apps/app/src/react-app/domains/settings/pages/sandbox-view.tsx"),
+    source("openrind-desktop/apps/app/src/react-app/shell/settings-route.tsx"),
+  ]);
+  assert.match(images, /sandbox:fuse/);
+  assert.match(images, /browser-pod:latest/);
+  assert.match(runtime, /\|\| "Always"/);
+  assert.match(sandbox, /pullPolicy === "always"/);
+  assert.match(sandbox, /await downloadLatestBrowserPodImage/);
+  assert.match(sandbox, /existingFuseSandboxMatchesImage/);
+  assert.match(installer, /await downloadLatestRuntimeImages/);
+  assert.match(main, /case "openshellDownloadLatestImages"/);
+  assert.match(state, /"openshellDownloadLatestImages"/);
+  assert.match(view, /Download latest images/);
+  assert.match(route, /onDownloadLatestImages/);
 });

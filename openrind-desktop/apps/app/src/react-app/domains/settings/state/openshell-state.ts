@@ -463,6 +463,9 @@ export function useOpenShellState(
         const next = prev.concat(evt);
         return next.length > PROGRESS_LOG_MAX ? next.slice(-PROGRESS_LOG_MAX) : next;
       });
+      if (evt.phase === "error") {
+        setActionError(evt.error || evt.message || "Image download failed.");
+      }
       // A "done" or "error" terminal event triggers a status refresh so
       // the snapshot is consistent with what was streamed.
       if (evt.phase === "done" || evt.phase === "error") {
@@ -533,6 +536,20 @@ export function useOpenShellState(
     setProgressLog([]);
     try {
       await invoke<OpenShellInstallStatus>("openshellInstallStart");
+      await refreshInstallStatus();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [refreshInstallStatus]);
+
+  const downloadLatestImages = useCallback(async () => {
+    setActionBusy(true);
+    setActionError(null);
+    setProgressLog([]);
+    try {
+      await invoke<OpenShellInstallStatus>("openshellDownloadLatestImages");
       await refreshInstallStatus();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -822,6 +839,7 @@ export function useOpenShellState(
     haloopEvalPreview,
     sessionProgress,
     startInstall,
+    downloadLatestImages,
     cancelInstall,
     restartGateway,
     restartHaloop,

@@ -22,6 +22,7 @@ import {
 } from "./cli.mjs";
 import { openshellDoctor } from "./doctor.mjs";
 import { ensureManagedFuseGateway } from "./fuse-gateway.mjs";
+import { downloadLatestRuntimeImages } from "./runtime-images.mjs";
 import { DISTRO_NAME, distroExists, wslRun } from "./wsl.mjs";
 
 const DEFAULT_STATE_FILE = path.join(
@@ -759,6 +760,16 @@ async function phaseImages({ onProgress, signal, rootfsPath }) {
     message: "Checking OpenShell runtime images in Docker...",
     percent: 0,
   });
+
+  try {
+    await downloadLatestRuntimeImages({ onProgress, signal });
+    return;
+  } catch {
+    onProgress?.({
+      phase: "images",
+      message: "Latest image download failed; checking installed and bundled images…",
+    });
+  }
 
   const inspect = await wslRun(
     [

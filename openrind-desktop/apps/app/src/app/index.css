@@ -287,6 +287,38 @@ select:disabled {
   animation: progress-shimmer 2s infinite linear;
 }
 
+@keyframes boot-skeleton-shimmer {
+  0% {
+    transform: translateX(-140%);
+  }
+  65%,
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.ow-boot-skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--dls-hover);
+}
+
+.ow-boot-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 60%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--dls-text-primary) 8%, transparent),
+    transparent
+  );
+  animation: boot-skeleton-shimmer 2.4s ease-in-out infinite;
+}
+
 /* Quiet, small dot ticker (`:: :: ::`). Each dot pulses briefly in sequence,
    illuminating left-to-right like a subtle running light. Used for boot,
    "awaiting first token", and any idle-but-alive hint. */
@@ -315,5 +347,10 @@ select:disabled {
   .ow-dot-ticker {
     animation: none;
     background-color: rgba(var(--dls-accent-rgb), 0.6);
+  }
+
+  .ow-boot-skeleton::after {
+    animation: none;
+    content: none;
   }
 }

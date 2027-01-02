@@ -21,9 +21,12 @@ const RUNTIME_NAMES = ["openshell", "openshell-gateway", "openshell-sandbox"];
 const RUNTIME_DIR = "/opt/openrind-desktop/fuse-runtime";
 const STATE_DIR = "/var/lib/openrind-desktop/fuse-gateway";
 const CLIENT_DIR = "/home/banker/.config/openrind-desktop/fuse-gateway";
-const CLI_MTLS_DIR = "/home/banker/.config/openshell/gateways/openshell/mtls";
+const CLI_CONFIG_DIR = "/home/banker/.config/openshell";
+const CLI_GATEWAYS_DIR = `${CLI_CONFIG_DIR}/gateways`;
+const CLI_GATEWAY_DIR = `${CLI_GATEWAYS_DIR}/openshell`;
+const CLI_MTLS_DIR = `${CLI_GATEWAY_DIR}/mtls`;
 const SERVICE_USER = "openrind-gw";
-const CONFIG_VERSION = "mtls-unprivileged-v6";
+const CONFIG_VERSION = "mtls-unprivileged-v7-cli-ownership";
 const SERVICE_NAME = "openrind-desktop-fuse-gateway.service";
 const SERVICE_PATH = `/etc/systemd/system/${SERVICE_NAME}`;
 
@@ -299,7 +302,7 @@ async function provisionManagedGateway(runtime) {
     `install -d -m 0755 -o root -g root ${shellQuote(RUNTIME_DIR)}`,
     `install -d -m 0700 -o ${SERVICE_USER} -g ${SERVICE_USER} ${shellQuote(STATE_DIR)} ${shellQuote(`${STATE_DIR}/home`)} ${shellQuote(`${STATE_DIR}/jwt`)} ${shellQuote(`${STATE_DIR}/tls`)} ${shellQuote(`${STATE_DIR}/tls/server`)} ${shellQuote(`${STATE_DIR}/tls/client`)}`,
     `install -d -m 0700 -o banker -g banker ${shellQuote(CLIENT_DIR)}`,
-    `install -d -m 0700 -o banker -g banker ${shellQuote(CLI_MTLS_DIR)}`,
+    `install -d -m 0700 -o banker -g banker ${shellQuote(CLI_CONFIG_DIR)} ${shellQuote(CLI_GATEWAYS_DIR)} ${shellQuote(CLI_GATEWAY_DIR)} ${shellQuote(CLI_MTLS_DIR)}`,
     "changed=0",
     `if [ -f ${shellQuote(source.openshell)} ] && [ ${shellQuote(source.openshell)} != ${shellQuote(`${RUNTIME_DIR}/openshell`)} ]; then`,
     `  if [ ! -f ${shellQuote(`${RUNTIME_DIR}/source-id`)} ] || ! grep -Fqx ${shellQuote(sourceId)} ${shellQuote(`${RUNTIME_DIR}/source-id`)}; then`,

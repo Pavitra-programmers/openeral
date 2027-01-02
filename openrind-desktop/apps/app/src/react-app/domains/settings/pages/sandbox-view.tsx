@@ -2,7 +2,7 @@
 // Openrind Desktop Sandbox Settings View - Release Build v0.14.0
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleDashed, Copy, Check, Clock, HelpCircle, Loader2, RefreshCcw, Terminal, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleDashed, Download, Copy, Check, Clock, HelpCircle, Loader2, RefreshCcw, Terminal, XCircle } from "lucide-react";
 
 import type { SandboxBackend } from "../../../../app/lib/desktop";
 import { Button } from "../../../design-system/button";
@@ -65,6 +65,7 @@ export type SandboxViewProps = {
   actionBusy: boolean;
   actionError: string | null;
   onStartInstall: () => void;
+  onDownloadLatestImages: () => void;
   onCancelInstall: () => void;
   onRestartGateway: () => void;
   onResetDistro: () => void;
@@ -167,7 +168,8 @@ export function SandboxView(props: SandboxViewProps) {
     return mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
   };
   const isReady = props.doctor?.status === "ready";
-  const showProgressBar = running && !isReady;
+  const downloadingImages = running && lastProgressEvent?.phase === "images";
+  const showProgressBar = running;
   const installButtonLabel = running && !isReady
     ? "Installing…"
     : props.installStatus?.status === "reboot_required"
@@ -372,6 +374,19 @@ export function SandboxView(props: SandboxViewProps) {
             >
               {running ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : null}
               {installButtonLabel}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={props.onDownloadLatestImages}
+              disabled={running || props.actionBusy || props.os !== "windows"}
+              title="Download the newest sandbox and browser images"
+            >
+              {downloadingImages ? (
+                <Loader2 size={14} className="mr-1.5 animate-spin" />
+              ) : (
+                <Download size={14} className="mr-1.5" />
+              )}
+              {downloadingImages ? "Downloading latest images…" : "Download latest images"}
             </Button>
             {running ? (
               <Button variant="outline" onClick={props.onCancelInstall} disabled={props.actionBusy}>

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { __testing as fuse } from "../../electron/openshell/fuse-gateway.mjs";
+import { __testing as fuseRuntime } from "../../electron/openshell/fuse-runtime.mjs";
 import { resolveHaloopClientProfileIdentity } from "../../electron/openshell/openrind-shell-credentials.mjs";
 import {
   createHaloopRuntimeManager, HALOOP_IMAGE, HALOOP_COLLECTOR_IMAGE,
@@ -21,6 +22,16 @@ test("packaged FUSE resolves executable binaries from the imported distro", asyn
   assert.match(command, /test -x .*openshell-sandbox/);
   assert.match(command, /sha256sum/);
   await assert.rejects(fuse.resolveDistroRuntime(async () => ({ exitCode: 1 })), /missing from the managed distro/);
+});
+
+test("managed CLI keeps its named mTLS registration and user-owned config", () => {
+  const env = fuseRuntime.buildFuseWslEnv({}, { WSLENV: "" });
+  assert.equal(env.OPENSHELL_GATEWAY, "openshell");
+  assert.ok(env.WSLENV.split(":").includes("OPENSHELL_GATEWAY"));
+
+  const source = readFileSync(new URL("../../electron/openshell/fuse-gateway.mjs", import.meta.url), "utf8");
+  assert.match(source, /mtls-unprivileged-v7-cli-ownership/);
+  assert.match(source, /install -d -m 0700 -o banker -g banker \$\{shellQuote\(CLI_CONFIG_DIR\)\} \$\{shellQuote\(CLI_GATEWAYS_DIR\)\} \$\{shellQuote\(CLI_GATEWAY_DIR\)\} \$\{shellQuote\(CLI_MTLS_DIR\)\}/);
 });
 
 function fixture() {

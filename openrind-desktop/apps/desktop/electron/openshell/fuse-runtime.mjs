@@ -11,14 +11,14 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { ensureManagedFuseGateway } from "./fuse-gateway.mjs";
+import { FUSE_REMOTE_IMAGE } from "./runtime-images.mjs";
 import { DISTRO_NAME, wslRun } from "./wsl.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(MODULE_DIR, "../../../../../");
 const SOURCE_CHECKOUT = existsSync(path.join(REPOSITORY_ROOT, "Dockerfile.openrind-shell"));
 
-export const FUSE_PACKAGED_IMAGE =
-  "ghcr.io/pavitra-programmers/openeral/sandbox@sha256:98bdfb30e2a65c7cf169594b22f878ea3b94cd139ae24098f1ffa5637ac35a1e";
+export const FUSE_PACKAGED_IMAGE = FUSE_REMOTE_IMAGE;
 
 export const FUSE_CANDIDATE_IMAGES = [
   FUSE_PACKAGED_IMAGE,
@@ -32,8 +32,7 @@ export const FUSE_IMAGE =
     : FUSE_CANDIDATE_IMAGES[0]);
 
 export const FUSE_IMAGE_PULL_POLICY =
-  process.env.OPENRIND_DESKTOP_SANDBOX_PULL_POLICY?.trim() ||
-  (FUSE_IMAGE === "openrind-shell-fuse:local" ? "Never" : "IfNotPresent");
+  process.env.OPENRIND_DESKTOP_SANDBOX_PULL_POLICY?.trim() || "Always";
 
 export function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
@@ -51,7 +50,8 @@ export function resolveFuseRuntimeConfig(env = process.env) {
   const gatewayEndpoint =
     env.OPENSHELL_GATEWAY_ENDPOINT?.trim() ||
     "https://127.0.0.1:18770";
-  return { bin, gatewayEndpoint };
+  const gatewayName = env.OPENSHELL_GATEWAY?.trim() || "openshell";
+  return { bin, gatewayEndpoint, gatewayName };
 }
 
 /**
@@ -60,7 +60,7 @@ export function resolveFuseRuntimeConfig(env = process.env) {
  * in a command string.
  */
 export function buildFuseWslEnv(extra = {}, env = process.env) {
-  const { bin, gatewayEndpoint } = resolveFuseRuntimeConfig(env);
+  const { bin, gatewayEndpoint, gatewayName } = resolveFuseRuntimeConfig(env);
   const existing = String(env.WSLENV ?? "")
     .split(":")
     .filter(Boolean);
@@ -68,6 +68,7 @@ export function buildFuseWslEnv(extra = {}, env = process.env) {
     ...existing,
     "OPENSHELL_BIN",
     "OPENSHELL_GATEWAY_ENDPOINT",
+    "OPENSHELL_GATEWAY",
     "OPENSHELL_TLS_CA",
     "OPENSHELL_TLS_CERT",
     "OPENSHELL_TLS_KEY",
@@ -78,6 +79,7 @@ export function buildFuseWslEnv(extra = {}, env = process.env) {
     ...extra,
     OPENSHELL_BIN: bin,
     OPENSHELL_GATEWAY_ENDPOINT: gatewayEndpoint,
+    OPENSHELL_GATEWAY: gatewayName,
     WSLENV: [...names].join(":"),
   };
 }
