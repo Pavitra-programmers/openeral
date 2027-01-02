@@ -260,25 +260,37 @@ export function HaloopView(props: HaloopViewProps) {
               Traces, live span metrics, HALO evaluations, and performance analytics are managed on the w8-haloop web dashboard.
             </p>
           </div>
-          <Button
-            variant="outline"
-            className="h-8 shrink-0 rounded-full px-3 text-xs"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                const customCollector = window.localStorage.getItem("openrind_haloop_collector_url");
-                if (customCollector) {
-                  try {
-                    const u = new URL(customCollector);
-                    u.port = "3000";
-                    u.pathname = "/";
-                    window.open(u.origin, "_blank");
-                  } catch {}
+          <div className="flex flex-wrap items-center gap-2">
+            {props.onDownloadTraces && (
+              <Button
+                variant="outline"
+                className="h-8 shrink-0 rounded-full px-3 text-xs"
+                onClick={() => void downloadTraces()}
+                disabled={props.busy || !props.captureStatus?.stats?.spans}
+              >
+                Download traces
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              className="h-8 shrink-0 rounded-full px-3 text-xs"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  const customCollector = window.localStorage.getItem("openrind_haloop_collector_url");
+                  if (customCollector) {
+                    try {
+                      const u = new URL(customCollector);
+                      u.port = "3000";
+                      u.pathname = "/";
+                      window.open(u.origin, "_blank");
+                    } catch {}
+                  }
                 }
-              }
-            }}
-          >
-            <ExternalLink size={12} className="mr-1.5" /> Open Web Dashboard
-          </Button>
+              }}
+            >
+              <ExternalLink size={12} className="mr-1.5" /> Open Web Dashboard
+            </Button>
+          </div>
         </div>
       </div>
 

@@ -30,7 +30,10 @@ const CONFIG_VERSION = "mtls-unprivileged-v7-cli-ownership";
 const SERVICE_NAME = "openrind-desktop-fuse-gateway.service";
 const SERVICE_PATH = `/etc/systemd/system/${SERVICE_NAME}`;
 
-let startupPromise = null;
+function runtimeDigestCommand() {
+  const binaries = RUNTIME_NAMES.map((name) => shellQuote(`${RUNTIME_DIR}/${name}`)).join(" ");
+  return `sha256sum ${binaries} | sha256sum | awk '{print $1}'`;
+}
 
 function hasRuntime(dir) {
   return RUNTIME_NAMES.every((name) => existsSync(join(dir, name)));
@@ -117,7 +120,7 @@ async function resolveDistroRuntime(run = wslRun) {
           `mkdir -p /opt/openrind-desktop && ` +
           `tar -xzf ${shellQuote(wslArchive)} -C /opt/openrind-desktop/ 2>/dev/null && ` +
           `chmod 0755 ${shellQuote(RUNTIME_DIR)}/* 2>/dev/null || true; ` +
-          `printf 'bundled-fuse-v1' > ${shellQuote(`${RUNTIME_DIR}/source-id`)} && ` +
+          `${runtimeDigestCommand()} > ${shellQuote(`${RUNTIME_DIR}/source-id`)} && ` +
           `ln -sf ${shellQuote(`${RUNTIME_DIR}/openshell`)} /usr/local/bin/openshell 2>/dev/null || true; ` +
         `fi`,
       ],
@@ -138,7 +141,7 @@ async function resolveDistroRuntime(run = wslRun) {
           `mkdir -p ${shellQuote(RUNTIME_DIR)} && ` +
           `cp -p ${shellQuote(wslDir)}/* ${shellQuote(RUNTIME_DIR)}/ 2>/dev/null && ` +
           `chmod 0755 ${shellQuote(RUNTIME_DIR)}/* 2>/dev/null || true; ` +
-          `printf 'bundled-fuse-v1' > ${shellQuote(`${RUNTIME_DIR}/source-id`)} && ` +
+          `${runtimeDigestCommand()} > ${shellQuote(`${RUNTIME_DIR}/source-id`)} && ` +
           `ln -sf ${shellQuote(`${RUNTIME_DIR}/openshell`)} /usr/local/bin/openshell 2>/dev/null || true; ` +
         `fi`,
       ],
@@ -149,7 +152,7 @@ async function resolveDistroRuntime(run = wslRun) {
   const result = await run(
     ["-d", DISTRO_NAME, "--", "sh", "-c", RUNTIME_NAMES.map((name) =>
       `test -x ${shellQuote(`${RUNTIME_DIR}/${name}`)}`).join(" && ") +
-      ` && sha256sum ${RUNTIME_NAMES.map((name) => shellQuote(`${RUNTIME_DIR}/${name}`)).join(" ")}`],
+      ` && ${runtimeDigestCommand()}`],
     { timeout: 15_000 },
   );
   if (result.exitCode !== 0) throw new Error("The bundled OpenShell FUSE runtime is missing from the managed distro. Reinstall Openrind Desktop.");
@@ -283,7 +286,7 @@ export async function registerManagedFuseGatewayRegistration() {
   }
 }
 
-async function provisionManagedGateway(runtime) {
+async function provisionManagedGateway(runtime, { restart = false } = {}) {
   const sourceId = runtimeId(runtime);
   const source = Object.fromEntries(
     RUNTIME_NAMES.map((name) => [name, toWslPath(join(runtime.dir, name))]),
@@ -304,14 +307,15 @@ async function provisionManagedGateway(runtime) {
     `install -d -m 0700 -o banker -g banker ${shellQuote(CLIENT_DIR)}`,
     `install -d -m 0700 -o banker -g banker ${shellQuote(CLI_CONFIG_DIR)} ${shellQuote(CLI_GATEWAYS_DIR)} ${shellQuote(CLI_GATEWAY_DIR)} ${shellQuote(CLI_MTLS_DIR)}`,
     "changed=0",
-    `if [ -f ${shellQuote(source.openshell)} ] && [ ${shellQuote(source.openshell)} != ${shellQuote(`${RUNTIME_DIR}/openshell`)} ]; then`,
-    `  if [ ! -f ${shellQuote(`${RUNTIME_DIR}/source-id`)} ] || ! grep -Fqx ${shellQuote(sourceId)} ${shellQuote(`${RUNTIME_DIR}/source-id`)}; then`,
+    `restart_requested=${restart ? 1 : 0}`,
+    `if [ ! -f ${shellQuote(`${RUNTIME_DIR}/source-id`)} ] || ! grep -Fqx ${shellQuote(sourceId)} ${shellQuote(`${RUNTIME_DIR}/source-id`)}; then`,
+    `  if [ -f ${shellQuote(source.openshell)} ] && [ ${shellQuote(source.openshell)} != ${shellQuote(`${RUNTIME_DIR}/openshell`)} ]; then`,
     `    install -m 0755 -o root -g root ${shellQuote(source.openshell)} ${shellQuote(`${RUNTIME_DIR}/openshell`)}`,
     `    install -m 0755 -o root -g root ${shellQuote(source["openshell-gateway"])} ${shellQuote(`${RUNTIME_DIR}/openshell-gateway`)}`,
     `    install -m 0755 -o root -g root ${shellQuote(source["openshell-sandbox"])} ${shellQuote(`${RUNTIME_DIR}/openshell-sandbox`)}`,
-    `    printf '%s' ${shellQuote(sourceId)} > ${shellQuote(`${RUNTIME_DIR}/source-id`)}`,
-    `    changed=1`,
     `  fi`,
+    `  printf '%s' ${shellQuote(sourceId)} > ${shellQuote(`${RUNTIME_DIR}/source-id`)}`,
+    `  changed=1`,
     `fi`,
     `if [ ! -s ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} ]; then`,
     `  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=openrind-desktop-fuse-ca -keyout ${shellQuote(`${STATE_DIR}/tls/ca.key`)} -out ${shellQuote(`${STATE_DIR}/tls/ca.crt`)} >/dev/null 2>&1`,
@@ -344,29 +348,42 @@ async function provisionManagedGateway(runtime) {
     `  openssl pkey -in ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)} -pubout -out ${shellQuote(`${STATE_DIR}/jwt/public.pem`)}`,
     `  printf '%s\\n' 'openrind-desktop-fuse' > ${shellQuote(`${STATE_DIR}/jwt/kid`)}`,
     "fi",
-    `printf '%s' ${shellQuote(gatewayToml(runtime))} > ${shellQuote(configPath)}`,
-    `printf '%s' ${shellQuote(CONFIG_VERSION)} > ${shellQuote(`${STATE_DIR}/config-version`)}`,
-    `printf '%s' ${shellQuote(systemdUnit())} > ${shellQuote(SERVICE_PATH)}`,
+    `if ! cmp -s <(printf '%s' ${shellQuote(gatewayToml(runtime))}) ${shellQuote(configPath)} 2>/dev/null; then`,
+    `  printf '%s' ${shellQuote(gatewayToml(runtime))} > ${shellQuote(configPath)}`,
+    `  changed=1`,
+    `fi`,
+    `if ! grep -Fqx ${shellQuote(CONFIG_VERSION)} ${shellQuote(`${STATE_DIR}/config-version`)} 2>/dev/null; then`,
+    `  printf '%s' ${shellQuote(CONFIG_VERSION)} > ${shellQuote(`${STATE_DIR}/config-version`)}`,
+    `  changed=1`,
+    `fi`,
+    `if ! cmp -s <(printf '%s' ${shellQuote(systemdUnit())}) ${shellQuote(SERVICE_PATH)} 2>/dev/null; then`,
+    `  printf '%s' ${shellQuote(systemdUnit())} > ${shellQuote(SERVICE_PATH)}`,
+    `  changed=1`,
+    `fi`,
     `chown -R ${SERVICE_USER}:${SERVICE_USER} ${shellQuote(STATE_DIR)}`,
     `chmod 700 ${shellQuote(STATE_DIR)}`,
     `chmod 600 ${shellQuote(configPath)} ${shellQuote(`${STATE_DIR}/jwt/signing.pem`)} ${shellQuote(`${STATE_DIR}/tls/ca.key`)} ${shellQuote(`${STATE_DIR}/tls/server/tls.key`)} ${shellQuote(`${STATE_DIR}/tls/client/tls.key`)}`,
-    `install -m 0600 -o ${SERVICE_USER} -g ${SERVICE_USER} /dev/null ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
+    `touch ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
+    `chown ${SERVICE_USER}:${SERVICE_USER} ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
+    `chmod 600 ${shellQuote(`${STATE_DIR}/gateway.log`)}`,
     "service docker start 2>/dev/null || systemctl start docker 2>/dev/null || true",
     "chown root:docker /var/run/docker.sock 2>/dev/null || true",
     "chmod 660 /var/run/docker.sock 2>/dev/null || true",
     "systemctl daemon-reload 2>/dev/null || true",
     `systemctl enable ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
-    `systemctl stop ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
-    `pkill -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' 2>/dev/null || true`,
-    `for attempt in {1..50}; do`,
-    `  pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null || break`,
-    "  sleep 0.1",
-    "done",
-    `if pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null; then`,
-    "  echo 'The previous managed OpenShell gateway did not stop.' >&2",
-    "  exit 1",
+    `if [ "$changed" -eq 1 ] || [ "$restart_requested" -eq 1 ] || ! systemctl is-active --quiet ${shellQuote(SERVICE_NAME)}; then`,
+    `  systemctl stop ${shellQuote(SERVICE_NAME)} 2>/dev/null || true`,
+    `  pkill -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' 2>/dev/null || true`,
+    `  for attempt in {1..50}; do`,
+    `    pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null || break`,
+    "    sleep 0.1",
+    "  done",
+    `  if pgrep -f '^${RUNTIME_DIR}/openshell-gateway --config ${STATE_DIR}/gateway.toml' >/dev/null; then`,
+    "    echo 'The previous managed OpenShell gateway did not stop.' >&2",
+    "    exit 1",
+    "  fi",
+    `  systemctl start ${shellQuote(SERVICE_NAME)}`,
     "fi",
-    `systemctl start ${shellQuote(SERVICE_NAME)}`,
     `if [ -f ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} ]; then`,
     `  OPENSHELL_TLS_CA=${CLIENT_DIR}/ca.crt OPENSHELL_TLS_CERT=${CLIENT_DIR}/tls.crt OPENSHELL_TLS_KEY=${CLIENT_DIR}/tls.key ${RUNTIME_DIR}/openshell --gateway-endpoint https://127.0.0.1:18770 provider profile import --file ${shellQuote(`${CLIENT_DIR}/haloop-anthropic.yaml`)} 2>/dev/null || true`,
     `fi`,
@@ -401,67 +418,85 @@ async function waitForGateway(runtime, endpoint) {
   );
 }
 
-/**
- * Start or reuse the app-owned paired FUSE gateway. The generated service is
- * separate from the stock `openshell-gateway.service`, so the compatibility
- * runtime remains untouched.
- */
-/** @param {{ onProgress?: (progress: {phase: string, message: string}) => void, force?: boolean, reuseHealthy?: boolean }} options */
-export async function ensureManagedFuseGateway({ onProgress, force = false, reuseHealthy = false } = {}) {
-  if (force) {
-    startupPromise = null;
+async function resolveRuntime() {
+  try {
+    return resolveManagedFuseRuntime();
+  } catch (error) {
+    if (process.env.OPENRIND_DESKTOP_FUSE_RUNTIME_DIR) throw error;
+    return resolveDistroRuntime();
   }
-  if (!startupPromise) {
-    startupPromise = (async () => {
-      await ensureDistroRunning();
-      let runtime;
-      try {
-        runtime = resolveManagedFuseRuntime();
-      } catch (error) {
-        if (process.env.OPENRIND_DESKTOP_FUSE_RUNTIME_DIR) throw error;
-        runtime = await resolveDistroRuntime();
-      }
-      const endpoint = resolvedEndpoint();
-      activateRuntime(runtime, endpoint);
+}
 
-      let upToDate = false;
-      if (!force) {
-        const existing = await gatewayInfo(runtime, endpoint);
-        if (existing.exitCode === 0) {
-          if (reuseHealthy) return { endpoint, reused: true };
-          const sourceId = runtimeId(runtime);
-          const checkInstall = await wslRun(
-            ["-d", DISTRO_NAME, "--user", "root", "--", "sh", "-c", `printf '%s|' "$(cat ${RUNTIME_DIR}/source-id 2>/dev/null)"; cat ${STATE_DIR}/config-version 2>/dev/null || true`],
-            { timeout: 5000 },
-          ).catch(() => null);
-          if (checkInstall && checkInstall.exitCode === 0 && checkInstall.stdout.trim() === `${sourceId}|${CONFIG_VERSION}`) {
-            upToDate = true;
+function createGatewayEnsurer({
+  ensureDistro = ensureDistroRunning,
+  resolve = resolveRuntime,
+  probe = gatewayInfo,
+  provision = provisionManagedGateway,
+  wait = waitForGateway,
+  register = registerManagedFuseGatewayRegistration,
+} = {}) {
+  let startupPromise = null;
+  return async function ensure({ onProgress, force = false, reuseHealthy = true } = {}) {
+    if (force) startupPromise = null;
+    if (!startupPromise) {
+      startupPromise = (async () => {
+        await ensureDistro();
+        const runtime = await resolve();
+        const endpoint = resolvedEndpoint();
+        activateRuntime(runtime, endpoint);
+
+        let upToDate = false;
+        if (!force) {
+          const existing = await probe(runtime, endpoint);
+          if (existing.exitCode === 0) {
+            if (reuseHealthy) return { endpoint, reused: true };
+            const sourceId = runtimeId(runtime);
+            const checkInstall = await wslRun(
+              ["-d", DISTRO_NAME, "--user", "root", "--", "sh", "-c", `printf '%s|' "$(cat ${RUNTIME_DIR}/source-id 2>/dev/null)"; cat ${STATE_DIR}/config-version 2>/dev/null || true`],
+              { timeout: 5000 },
+            ).catch(() => null);
+            if (checkInstall && checkInstall.exitCode === 0 && checkInstall.stdout.trim() === `${sourceId}|${CONFIG_VERSION}`) {
+              upToDate = true;
+            }
           }
         }
-      }
 
-      if (upToDate) {
-        await registerManagedFuseGatewayRegistration();
-        return { endpoint, reused: true };
-      }
+        if (upToDate) {
+          await register();
+          return { endpoint, reused: true };
+        }
 
-      onProgress?.({
-        phase: "gateway",
-        message: "Starting the local OpenShell FUSE gateway...",
+        onProgress?.({
+          phase: "gateway",
+          message: "Starting the local OpenShell FUSE gateway...",
+        });
+        await provision(runtime, { restart: force });
+        await wait(runtime, endpoint);
+        await register();
+        return { endpoint, reused: false };
+      })().finally(() => {
+        startupPromise = null;
       });
-      await provisionManagedGateway(runtime);
-      await waitForGateway(runtime, endpoint);
-      await registerManagedFuseGatewayRegistration();
-      return { endpoint, reused: false };
-    })().finally(() => {
-      startupPromise = null;
-    });
-  }
-  return startupPromise;
+    }
+    return startupPromise;
+  };
+}
+
+const ensureGateway = createGatewayEnsurer();
+
+/**
+ * Start or reuse the app-owned paired FUSE gateway. Routine checks reuse a
+ * healthy service. Installation, upgrade, and explicit recovery own restarts.
+ */
+export async function ensureManagedFuseGateway(options = {}) {
+  return ensureGateway(options);
 }
 
 export const __testing = {
+  createGatewayEnsurer,
   resolveDistroRuntime,
+  runtimeDigestCommand,
+  runtimeId,
   gatewayToml,
   resolvedEndpoint,
   systemdUnit,

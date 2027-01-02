@@ -7,6 +7,7 @@
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -64,6 +65,106 @@ export async function checkRemoteHaloopHealth({
   if (!identityResponse.ok) failures.push(`key check HTTP ${identityResponse.status}`);
   if (failures.length > 0) throw new Error(failures.join("; "));
   return { gatewayHealth: "healthy", collectorHealth: "healthy", keyHealth: "valid" };
+}
+
+const REMOTE_TRACE_PROJECT = /^[A-Za-z0-9_.-]{1,128}$/;
+const MAX_REMOTE_TRACE_BYTES = 96 * 1024 * 1024;
+
+async function remotePersonKey({ collectorUrl, personKey, fetchImpl = fetch }) {
+  const collector = String(collectorUrl ?? "").trim().replace(/\/+$/, "");
+  const key = String(personKey ?? "").trim();
+  if (!collector || !key) throw new Error("Collector URL and Your key are required.");
+  const response = await fetchImpl(`${collector}/v1/collector/keys/self`, {
+    headers: { authorization: `Bearer ${key}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`Your key could not be read (HTTP ${response.status}).`);
+  const body = await response.json().catch(() => null);
+  const identity = body?.key;
+  if (!identity || !REMOTE_TRACE_PROJECT.test(String(identity.space ?? ""))) {
+    throw new Error("The collector returned an invalid person-key identity.");
+  }
+  return { collector, key, identity };
+}
+
+function remoteStats(body) {
+  return {
+    spans: Number(body?.spans) || 0,
+    errors: Number(body?.errors) || 0,
+    byObservationKind: body?.by_observation_kind && typeof body.by_observation_kind === "object"
+      ? body.by_observation_kind
+      : {},
+    byModel: body?.by_model && typeof body.by_model === "object" ? body.by_model : {},
+  };
+}
+
+export async function fetchRemoteHaloopCaptureStatus({
+  collectorUrl,
+  personKey,
+  sandboxName,
+  fetchImpl = fetch,
+}) {
+  const { collector, key, identity } = await remotePersonKey({ collectorUrl, personKey, fetchImpl });
+  const sandbox = String(sandboxName ?? "").trim();
+  if (sandbox && !REMOTE_TRACE_PROJECT.test(sandbox)) throw new Error("The active sandbox name is invalid.");
+  const project = sandbox ? `${identity.space}.${sandbox}` : String(identity.project ?? identity.space);
+  const response = await fetchImpl(`${collector}/stats?project=${encodeURIComponent(project)}`, {
+    headers: { authorization: `Bearer ${key}`, "X-W8-Haloop-Collector-Token": key },
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Captured trace counts could not be read (HTTP ${response.status}).`);
+  const body = await response.json().catch(() => null);
+  if (!body || typeof body !== "object") throw new Error("The collector returned invalid trace counts.");
+  const stats = remoteStats(body);
+  return {
+    state: stats.spans > 0 ? "ready" : "no-traces",
+    project,
+    detail: "Desktop captures traces. Analysis and Harbor generation belong to the w8-haloop web app.",
+    stats,
+    run: null,
+    evalArtifact: null,
+    retention: { days: HALOOP_REPORT_RETENTION_DAYS, reports: HALOOP_REPORT_RETENTION_COUNT },
+  };
+}
+
+export async function exportRemoteHaloopTraces({
+  collectorUrl,
+  personKey,
+  project,
+  destinationPath,
+  fetchImpl = fetch,
+}) {
+  const collector = String(collectorUrl ?? "").trim().replace(/\/+$/, "");
+  const key = String(personKey ?? "").trim();
+  const name = String(project ?? "").trim();
+  const destination = String(destinationPath ?? "");
+  if (!collector || !key) throw new Error("Collector URL and Your key are required.");
+  if (!REMOTE_TRACE_PROJECT.test(name)) throw new Error("The trace project name is invalid.");
+  if (!destination || destination.length > 4096 || /[\u0000-\u001f\u007f]/.test(destination)) {
+    throw new Error("The selected trace download destination is invalid.");
+  }
+  const response = await fetchImpl(
+    `${collector}/traces?project=${encodeURIComponent(name)}&stream=true`,
+    {
+      headers: {
+        accept: "application/x-ndjson",
+        authorization: `Bearer ${key}`,
+        "X-W8-Haloop-Collector-Token": key,
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
+    },
+  );
+  if (!response.ok) throw new Error(`Captured traces could not be downloaded (HTTP ${response.status}).`);
+  const declared = Number(response.headers.get("content-length") || 0);
+  if (declared > MAX_REMOTE_TRACE_BYTES) throw new Error("The trace export exceeds the 96 MiB download limit.");
+  const data = Buffer.from(await response.arrayBuffer());
+  if (data.byteLength > MAX_REMOTE_TRACE_BYTES) throw new Error("The trace export exceeds the 96 MiB download limit.");
+  if (data.byteLength === 0) throw new Error("No captured traces are available for this project.");
+  await writeFile(destination, data);
+  return { project: name, path: destination, bytes: data.byteLength };
 }
 
 export function isRemoteGateway(customEndpoint) {
@@ -1593,6 +1694,19 @@ export function createHaloopRuntimeManager({
 
   function traceCaptureStatus() {
     return serialize(async () => {
+      const configuredRemoteEndpoint =
+        (await getCredential("haloopGatewayUrl").catch(() => null))?.trim() || HALOOP_SANDBOX_ENDPOINT;
+      if (isRemoteGateway(configuredRemoteEndpoint)) {
+        const collectorUrl = (await getCredential("haloopCollectorUrl").catch(() => null))?.trim() ||
+          process.env.HALOOP_COLLECTOR_URL?.trim() || process.env.W8_COLLECTOR_URL?.trim() || "";
+        const personKey = (await getCredential("w8CollectorToken").catch(() => null))?.trim() ||
+          process.env.W8_COLLECTOR_TOKEN?.trim() || "";
+        return fetchRemoteHaloopCaptureStatus({
+          collectorUrl,
+          personKey,
+          sandboxName: lastReadyRoute?.sandboxName,
+        });
+      }
       const project = (lastReadyRoute?.sandboxName && String(lastReadyRoute.sandboxName).trim())
         || (lastReadyRoute?.workspaceId ? haloopProjectForWorkspace(lastReadyRoute.workspaceId) : lastAnalysisProject);
       const base = { project: project ?? null, stats: null, run: null, evalArtifact: null,

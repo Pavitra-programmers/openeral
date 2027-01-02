@@ -547,7 +547,7 @@ export async function openSession(opts) {
   if (!opts?.sandboxName) {
     throw new Error("openSession: sandboxName is required");
   }
-  await ensureGatewayImpl();
+  await ensureGatewayImpl({ reuseHealthy: true });
   const cols = clampDimension(opts.cols, DEFAULT_COLS);
   const rows = clampDimension(opts.rows, DEFAULT_ROWS);
   const extraEnv = opts.extraEnv ?? null;

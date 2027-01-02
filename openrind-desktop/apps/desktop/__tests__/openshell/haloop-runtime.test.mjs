@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -22,6 +25,8 @@ import {
   buildTrustedHaloopAppSpan,
   checkRemoteHaloopHealth,
   createHaloopRuntimeManager,
+  exportRemoteHaloopTraces,
+  fetchRemoteHaloopCaptureStatus,
   issueHaloopConversationContext,
   resolveHaloopImageConfig,
 } from "../../electron/openshell/haloop-runtime.mjs";
@@ -1650,4 +1655,81 @@ test("remote health checks both services and the person key", async () => {
     personKey: "w8c_person",
     fetchImpl: async (url) => ({ ok: !url.endsWith("/keys/self"), status: url.endsWith("/keys/self") ? 401 : 200 }),
   }), /key check HTTP 401/);
+});
+
+
+test("remote capture status resolves the sandbox project inside the person's space", async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, init });
+    if (url.endsWith("/v1/collector/keys/self")) {
+      return new Response(JSON.stringify({
+        key: { role: "person", space: "asha", project: "asha" },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      spans: 7,
+      errors: 1,
+      by_observation_kind: { LLM: 5, TOOL: 2 },
+      by_model: { "claude-test": { count: 5 } },
+    }), { status: 200 });
+  };
+
+  const snapshot = await fetchRemoteHaloopCaptureStatus({
+    collectorUrl: "https://collector.example.com/",
+    personKey: "w8c_person_test",
+    sandboxName: "sandbox-a",
+    fetchImpl,
+  });
+
+  assert.equal(snapshot.project, "asha.sandbox-a");
+  assert.equal(snapshot.state, "ready");
+  assert.equal(snapshot.stats.spans, 7);
+  assert.equal(snapshot.stats.byObservationKind.TOOL, 2);
+  assert.equal(snapshot.run, null);
+  assert.equal(snapshot.evalArtifact, null);
+  assert.equal(requests[1].url, "https://collector.example.com/stats?project=asha.sandbox-a");
+  assert.equal(requests[1].init.headers.authorization, "Bearer w8c_person_test");
+  assert.equal(requests[1].init.redirect, "error");
+});
+
+test("remote trace export writes the exact JSONL and enforces its size limit", async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), "openrind-trace-export-"));
+  const destination = path.join(folder, "traces.jsonl");
+  const jsonl = '{"trace_id":"abc","span_id":"def"}\n';
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, init });
+    return new Response(jsonl, {
+      status: 200,
+      headers: { "content-length": String(Buffer.byteLength(jsonl)) },
+    });
+  };
+  try {
+    const result = await exportRemoteHaloopTraces({
+      collectorUrl: "https://collector.example.com",
+      personKey: "w8c_person_test",
+      project: "asha.sandbox-a",
+      destinationPath: destination,
+      fetchImpl,
+    });
+    assert.equal(result.bytes, Buffer.byteLength(jsonl));
+    assert.equal(await readFile(destination, "utf8"), jsonl);
+    assert.equal(requests[0].url, "https://collector.example.com/traces?project=asha.sandbox-a&stream=true");
+    assert.equal(requests[0].init.headers["X-W8-Haloop-Collector-Token"], "w8c_person_test");
+    assert.equal(requests[0].init.redirect, "error");
+
+    await assert.rejects(exportRemoteHaloopTraces({
+      collectorUrl: "https://collector.example.com",
+      personKey: "w8c_person_test",
+      project: "asha.sandbox-a",
+      destinationPath: destination,
+      fetchImpl: async () => new Response("", {
+        status: 200,
+        headers: { "content-length": String(96 * 1024 * 1024 + 1) },
+      }),
+    }), /96 MiB download limit/);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });

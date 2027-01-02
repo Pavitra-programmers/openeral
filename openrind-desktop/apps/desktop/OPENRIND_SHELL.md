@@ -27,6 +27,9 @@ Openrind Desktop installs and starts a paired system service named
 `openrind-desktop-fuse-gateway.service`. It runs the matched patched OpenShell
 CLI, gateway, and supervisor from `/opt/openrind-desktop/fuse-runtime` on
 `http://127.0.0.1:18770` with the Docker driver and `enable_fuse = true`.
+Routine health checks and terminal connections reuse a healthy gateway.
+Restarts are limited to a binary or configuration change, an unavailable
+service, or explicit recovery. Checks do not truncate `gateway.log`.
 
 Source checkouts use `openrind-shell-fuse:local`, `haloop-gateway:local`, and
 `haloop-collector:local` with pull policy `Never`; all three must exist in the
@@ -95,8 +98,7 @@ second initializer or a parallel upload/poll loop.
 - `DATABASE_URL` is read from Electron `safeStorage`, sent to the WSL helper on
   stdin, written to a temporary mode-0600 file, and uploaded only for init.
 - `ANTHROPIC_API_KEY` is read in the Electron main process and written only to
-  the protected host-side Haloop route registry and private collector analysis
-  environment. The sandbox receives a
+  the protected host-side Haloop route registry. The sandbox receives a
   workspace/sandbox/agent-scoped client token through an endpoint-bound
   OpenShell provider. Neither the upstream key nor the raw scoped token is
   placed in terminal environment variables or persisted in `/sandbox/work`.
@@ -104,18 +106,13 @@ second initializer or a parallel upload/poll loop.
   `halo.export` hooks. Desktop starts the collector as an unprivileged private
   service with no published port, disables raw hook retention, and persists
   JSONL traces under `/var/lib/openrind-desktop/haloop/collector-data`.
-- The private collector persists verified HALO reports and generated eval cases under
-  `/var/lib/openrind-desktop/haloop/reports`, outside every Git checkout. Before
-  a run, Desktop validates the complete active project trace, removes managed
-  report/eval artifacts older than 30 days or beyond the newest 20, and starts
-  analysis with a fixed server-owned prompt. Reports are displayed only after
-  every cited trace/span ID resolves to the selected project. Citations identify
-  evidence; they are not automatic failure labels. **Settings -> Haloop ->
-  Generate eval cases** revalidates that evidence and creates a mode-0600 JSONL
-  artifact without returning its prompts, outputs, tool schemas, or tool results
-  to the renderer. Anthropic Messages inputs retain their exact source evidence
-  and use a bounded chat-completions replay projection. Generation calls no model
-  and enables no candidate traffic.
+- **Settings -> Observability -> Download traces** exports the selected
+  project's source spans as JSONL. Remote collectors use the authenticated
+  `/traces?stream=true` API with the person key; Desktop-managed collectors
+  copy only the server-derived active project path. Import the file through
+  **Projects -> Import traces** in the authenticated w8-haloop web app. The web
+  app owns explicit HALO analysis, report viewing/download, and Harbor task
+  generation. Import, refresh, and navigation never start analysis.
 - Gateway port `8787` is published only on the IPv4 gateway address of the
   OpenShell `openshell-docker` bridge—the address mapped to
   `host.openshell.internal` inside sandboxes. It is not published on every WSL
@@ -235,12 +232,11 @@ traffic that is already in flight.
 - **Trace capture incomplete:** model routing never switches to a direct
   provider. Inspect the collector status and trusted-span counters in
   **Settings -> Haloop**, restart Haloop, and launch a new agent request.
-- **HALO analysis unavailable:** first launch Claude or OpenClaw and complete
-  at least one model request so the active project contains spans. Open
-  **Settings -> Haloop**, confirm the collector is healthy, and select **Run
-  analysis**. Analysis is billable and explicit; Desktop never starts it in the
-  background. An invalid trace or an out-of-project report citation blocks the
-  report instead of weakening the evidence boundary.
+- **Trace import or HALO analysis unavailable:** export the project's JSONL
+  from **Settings -> Observability**, then import it through **Projects ->
+  Import traces** in the w8-haloop web app. The import validates every span and
+  writes the whole project or nothing. Start analysis explicitly from the web
+  app after the import; it is billable and never starts in the background.
 - **Conversation context expired:** close the affected agent process and launch
   it again from Desktop. Signed contexts are intentionally bounded to seven
   days; reattaching preserves an existing process and does not refresh the

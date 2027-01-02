@@ -235,6 +235,23 @@ test("Desktop delegates analysis and Harbor generation to the web app", async ()
   assert.doesNotMatch(disabled, /openrindShell\./);
 });
 
+test("active Observability exports source traces without analysis controls", async () => {
+  const [view, route, main, state] = await Promise.all([
+    source("openrind-desktop/apps/app/src/react-app/domains/settings/pages/haloop-analytics-view.tsx"),
+    source("openrind-desktop/apps/app/src/react-app/shell/settings-route.tsx"),
+    source("openrind-desktop/apps/desktop/electron/main.mjs"),
+    source("openrind-desktop/apps/app/src/react-app/domains/settings/state/openshell-state.ts"),
+  ]);
+  assert.match(view, /onDownloadTraces/);
+  assert.match(view, /Download traces/);
+  assert.match(view, /Import it in the w8-haloop web app/);
+  assert.doesNotMatch(view, /Start analysis|Generate eval cases|Harbor task generation/);
+  assert.match(route, /onDownloadTraces=\{openshellState\.downloadHaloopTraces\}/);
+  assert.match(state, /"openrindHaloopTracesDownload", project\?\.trim\(\)/);
+  assert.match(main, /exportRemoteHaloopTraces/);
+  assert.match(main, /exportHaloopTraces\(project, toWslPath\(destination\)\)/);
+});
+
 test("sandbox navigation retains Haloop artifacts and reuses live PTYs without restart work", async () => {
   const [main, runtime, state, sessionRoute, sandbox] = await Promise.all([
     source("openrind-desktop/apps/desktop/electron/main.mjs"),

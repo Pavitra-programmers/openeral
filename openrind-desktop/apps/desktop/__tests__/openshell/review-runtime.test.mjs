@@ -14,14 +14,55 @@ import {
 
 test("packaged FUSE resolves executable binaries from the imported distro", async () => {
   let command;
+  const digest = "a".repeat(64);
   const runtime = await fuse.resolveDistroRuntime(async (args) => {
     command = args.at(-1);
-    return { exitCode: 0, stdout: "fixture-checksums" };
+    return { exitCode: 0, stdout: `${digest}\n` };
   });
   assert.equal(runtime.cli, "/opt/openrind-desktop/fuse-runtime/openshell");
+  assert.equal(runtime.sourceId, digest);
+  assert.equal(fuse.runtimeId(runtime), digest);
   assert.match(command, /test -x .*openshell-sandbox/);
-  assert.match(command, /sha256sum/);
+  assert.match(command, /sha256sum .*\| sha256sum/);
+  const source = readFileSync(new URL("../../electron/openshell/fuse-gateway.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /bundled-fuse-v1/);
+  assert.ok((source.match(/runtimeDigestCommand\(\)/g) ?? []).length >= 4);
+  assert.match(source, /grep -Fqx \$\{shellQuote\(sourceId\)\}/);
   await assert.rejects(fuse.resolveDistroRuntime(async () => ({ exitCode: 1 })), /missing from the managed distro/);
+});
+
+test("consecutive healthy gateway checks never reprovision or restart", async () => {
+  let probes = 0;
+  let provisions = 0;
+  let registrations = 0;
+  const ensure = fuse.createGatewayEnsurer({
+    ensureDistro: async () => {},
+    resolve: async () => ({ dir: "/fixture", sourceId: "fixture-digest" }),
+    probe: async () => {
+      probes += 1;
+      return { exitCode: 0, stdout: "Connected", stderr: "" };
+    },
+    provision: async () => { provisions += 1; },
+    wait: async () => {},
+    register: async () => { registrations += 1; },
+  });
+
+  assert.deepEqual(await ensure(), { endpoint: "https://127.0.0.1:18770", reused: true });
+  assert.deepEqual(await ensure(), { endpoint: "https://127.0.0.1:18770", reused: true });
+  assert.equal(probes, 2);
+  assert.equal(provisions, 0);
+  assert.equal(registrations, 0);
+});
+
+test("terminal connection explicitly reuses a healthy gateway", () => {
+  const source = readFileSync(new URL("../../electron/openshell/openrind-shell-pty.mjs", import.meta.url), "utf8");
+  assert.match(source, /await ensureGatewayImpl\(\{ reuseHealthy: true \}\)/);
+});
+
+test("loading overlay uses neutral skeleton circles", () => {
+  const source = readFileSync(new URL("../../../app/src/react-app/shell/loading-overlay.tsx", import.meta.url), "utf8");
+  assert.equal((source.match(/<Skeleton className="h-5 w-5 shrink-0 rounded-full" \/>/g) ?? []).length, 3);
+  assert.doesNotMatch(source, /rounded-full bg-(?:orange|blue|green)-/);
 });
 
 test("managed CLI keeps its named mTLS registration and user-owned config", () => {

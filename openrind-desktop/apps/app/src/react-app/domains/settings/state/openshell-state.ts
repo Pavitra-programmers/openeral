@@ -648,10 +648,10 @@ export function useOpenShellState(
     }
   }, [haloopStatus, rememberHaloopStatus]);
 
-  const downloadHaloopTraces = useCallback(async (): Promise<HaloopDownloadResult> => {
+  const downloadHaloopTraces = useCallback(async (project?: string): Promise<HaloopDownloadResult> => {
     setActionBusy(true);
     try {
-      return await invoke<HaloopDownloadResult>("openrindHaloopTracesDownload");
+      return await invoke<HaloopDownloadResult>("openrindHaloopTracesDownload", project?.trim() || undefined);
     } finally {
       setActionBusy(false);
     }

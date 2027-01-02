@@ -43,6 +43,8 @@ export {
   buildHaloopAgentLifecycleEvent,
   getHaloopCaptureStatus,
   exportHaloopTraces,
+  exportRemoteHaloopTraces,
+  isRemoteGateway,
   exportHaloopEvalCases,
   exportHaloopHarborDataset,
   generateHaloopEvalCases,

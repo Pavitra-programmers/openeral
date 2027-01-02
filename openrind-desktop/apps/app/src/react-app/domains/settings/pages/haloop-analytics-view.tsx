@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Clock,
   Coins,
+  Download,
   Folder,
   Image as ImageIcon,
   Layers,
@@ -33,6 +34,7 @@ import {
 } from "recharts";
 
 import { Button } from "../../../design-system/button";
+import type { HaloopDownloadResult } from "../state/openshell-state";
 
 const settingsPanelClass =
   "rounded-[28px] border border-dls-border bg-dls-surface p-5 md:p-6";
@@ -89,6 +91,7 @@ export type HaloopAnalyticsViewProps = {
   onRefreshRuntime?: () => Promise<void>;
   onSetCredential?: (key: "haloopCollectorUrl", value: string) => Promise<void>;
   onClearCredential?: (key: "haloopCollectorUrl") => Promise<void>;
+  onDownloadTraces?: (project: string) => Promise<HaloopDownloadResult>;
 };
 
 function formatSeconds(sec?: number): string {
@@ -152,6 +155,8 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<ArtifactModalData | null>(null);
   const [previewArtifactSrc, setPreviewArtifactSrc] = useState<string | null>(null);
   const [previewArtifactError, setPreviewArtifactError] = useState<string | null>(null);
@@ -404,8 +409,24 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
     return Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
   }, [telemetryProgression]);
 
+  const handleDownloadTraces = async () => {
+    if (!props.onDownloadTraces || !selectedProject || downloading) return;
+    setDownloading(true);
+    setDownloadedPath(null);
+    setError(null);
+    try {
+      const result = await props.onDownloadTraces(selectedProject);
+      if (!result.canceled) setDownloadedPath(result.path || "Trace JSONL downloaded.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const handleSelectProject = (proj: string) => {
     setSelectedProject(proj);
+    setDownloadedPath(null);
     setProjectDropdownOpen(false);
     setProjectSearchQuery("");
     if (typeof window !== "undefined") {
@@ -523,6 +544,18 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
               )}
             </div>
 
+            {props.onDownloadTraces && (
+              <Button
+                variant="outline"
+                className="h-8 rounded-full px-3 text-xs"
+                onClick={() => void handleDownloadTraces()}
+                disabled={downloading || !selectedProject}
+                title="Download source traces for import into the w8-haloop web app"
+              >
+                <Download size={12} className="mr-1.5" />
+                {downloading ? "Downloading…" : "Download traces"}
+              </Button>
+            )}
             <Button
               variant="outline"
               className="h-8 rounded-full px-3 text-xs"
@@ -584,6 +617,11 @@ export function HaloopAnalyticsView(props: HaloopAnalyticsViewProps) {
             <div className="space-y-0.5">
               <span className="font-semibold">Collector status:</span> {error}
             </div>
+          </div>
+        )}
+        {downloadedPath && (
+          <div className="rounded-xl border border-green-7/60 bg-green-3/30 p-3 text-xs text-green-11">
+            Trace JSONL downloaded to <span className="font-mono break-all">{downloadedPath}</span>. Import it in the w8-haloop web app to run analysis or generate a Harbor task.
           </div>
         )}
 

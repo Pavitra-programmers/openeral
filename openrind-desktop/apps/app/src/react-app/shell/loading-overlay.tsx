@@ -52,7 +52,7 @@ export function LoadingOverlay() {
 
           <div className="min-h-0 flex-1 px-3 pb-4 pt-4">
             <div className="flex items-center gap-3 px-2 py-2.5">
-              <span className="h-5 w-5 shrink-0 rounded-full bg-orange-9/80" />
+              <Skeleton className="h-5 w-5 shrink-0 rounded-full" />
               <Skeleton className="h-2.5 w-24" />
               <ChevronDown className="ml-auto h-3 w-3 text-gray-8" />
             </div>
@@ -75,11 +75,11 @@ export function LoadingOverlay() {
               ))}
             </div>
             <div className="mt-5 flex items-center gap-3 px-2 py-2.5">
-              <span className="h-5 w-5 shrink-0 rounded-full bg-blue-9/60" />
+              <Skeleton className="h-5 w-5 shrink-0 rounded-full" />
               <Skeleton className="h-2.5 w-20" />
             </div>
             <div className="mt-1 flex items-center gap-3 px-2 py-2.5">
-              <span className="h-5 w-5 shrink-0 rounded-full bg-green-9/50" />
+              <Skeleton className="h-5 w-5 shrink-0 rounded-full" />
               <Skeleton className="h-2.5 w-16" />
             </div>
           </div>

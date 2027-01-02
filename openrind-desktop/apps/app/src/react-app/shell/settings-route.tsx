@@ -1230,6 +1230,7 @@ export function SettingsRoute() {
             onRefreshRuntime={openshellState.refreshHaloopStatus}
             onSetCredential={openshellState.setCredential}
             onClearCredential={openshellState.clearCredential}
+            onDownloadTraces={openshellState.downloadHaloopTraces}
           />
         );
       default:

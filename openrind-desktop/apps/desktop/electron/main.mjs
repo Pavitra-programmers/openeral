@@ -2767,9 +2767,13 @@ async function handleDesktopInvoke(event, command, ...args) {
       return openrindShell.getHaloopCaptureStatus();
     case "openrindHaloopTracesDownload": {
       assertHaloopIntegrationNotResetting();
-      const snapshot = await openrindShell.getHaloopCaptureStatus();
-      if (!snapshot.project || !snapshot.stats?.spans) throw new Error("No captured traces are available.");
-      const filename = `${snapshot.project}.traces.jsonl`;
+      const requestedProject = String(args[0] ?? "").trim();
+      const snapshot = requestedProject ? null : await openrindShell.getHaloopCaptureStatus();
+      const project = requestedProject || snapshot?.project || "";
+      if (!project || (!requestedProject && !snapshot?.stats?.spans)) {
+        throw new Error("No captured traces are available.");
+      }
+      const filename = `${project}.traces.jsonl`;
       const result = await dialog.showSaveDialog(activeWindowFromEvent(event), {
         title: "Download traces for w8-haloop",
         defaultPath: path.join(app.getPath("downloads"), filename),
@@ -2777,7 +2781,20 @@ async function handleDesktopInvoke(event, command, ...args) {
       });
       if (result.canceled || !result.filePath) return { canceled: true };
       const destination = preserveDownloadExtension(result.filePath, filename);
-      await openrindShell.exportHaloopTraces(snapshot.project, toWslPath(destination));
+      const gatewayUrl =
+        (await openrindCredentials.getCredential("haloopGatewayUrl").catch(() => null)) ||
+        process.env.HALOOP_GATEWAY_URL ||
+        "";
+      if (openrindShell.isRemoteGateway(gatewayUrl)) {
+        await openrindShell.exportRemoteHaloopTraces({
+          collectorUrl: await resolveHaloopCollectorUrl(),
+          personKey: await resolveW8CollectorToken(),
+          project,
+          destinationPath: destination,
+        });
+      } else {
+        await openrindShell.exportHaloopTraces(project, toWslPath(destination));
+      }
       return { canceled: false, path: destination };
     }
     case "openrindHaloopAnalysisStart":
