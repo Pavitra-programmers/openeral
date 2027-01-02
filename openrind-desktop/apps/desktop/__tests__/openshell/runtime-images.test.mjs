@@ -116,3 +116,70 @@ test("registry failures include the image and stop the update", async () => {
     /sandbox:fuse: registry unavailable/,
   );
 });
+
+
+test("large layers carry more progress weight than small completed layers", async () => {
+  const progress = [];
+  let discoveryPercent = null;
+  const run = async (args, options) => {
+    if (args.includes("pull")) {
+      options.onOutput({
+        stream: "stdout",
+        text: [
+          "aaaaaa: Pulling fs layer",
+          "bbbbbb: Pulling fs layer",
+          "aaaaaa: Downloading 10MiB / 10MiB",
+          "aaaaaa: Download complete",
+          "aaaaaa: Extracting 10MiB / 10MiB",
+          "aaaaaa: Pull complete",
+          "bbbbbb: Downloading 0MiB / 1000MiB",
+        ].join("\r"),
+      });
+      discoveryPercent = progress.at(-1).percent;
+      options.onOutput({
+        stream: "stdout",
+        text: "bbbbbb: Downloading 500MiB / 1000MiB",
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (args.includes("inspect")) {
+      return { exitCode: 0, stdout: `${SANDBOX_ID}|${FUSE_IMAGE_CONTRACT}`, stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+
+  await downloadLatestFuseImage({
+    run,
+    ensureDistro: async () => {},
+    progressStart: 0,
+    progressEnd: 60,
+    onProgress: (event) => progress.push(event),
+  });
+
+  assert.ok(discoveryPercent <= 3);
+  assert.ok(progress.some((event) => event.percent > discoveryPercent && event.percent < 58));
+  assert.deepEqual(progress.slice(-3).map((event) => event.percent), [58, 59, 60]);
+});
+
+test("slow registry pulls and local tagging get practical timeouts", async () => {
+  const observed = [];
+  const run = async (args, options) => {
+    if (args.includes("pull")) {
+      observed.push({ command: "pull", options });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (args.includes("inspect")) {
+      return { exitCode: 0, stdout: `${SANDBOX_ID}|${FUSE_IMAGE_CONTRACT}`, stderr: "" };
+    }
+    if (args.includes("tag")) observed.push({ command: "tag", options });
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+
+  await downloadLatestFuseImage({ run, ensureDistro: async () => {} });
+
+  const pull = observed.find((entry) => entry.command === "pull");
+  const tag = observed.find((entry) => entry.command === "tag");
+  assert.equal(pull.options.timeout, 30 * 60_000);
+  assert.equal(tag.options.timeout, 60_000);
+  assert.equal(tag.options.retries, 1);
+});

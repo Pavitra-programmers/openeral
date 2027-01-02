@@ -614,3 +614,76 @@ test('count_tokens is answered locally without an upstream model call', async ()
     await upstream.close();
   }
 });
+
+
+test('Claude and OpenClaw conversion keeps gateway and provider credentials separate', async () => {
+  let upstreamHeaders = null;
+  const upstream = await startMockUpstream((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      upstreamHeaders = req.headers;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-alias',
+        model: 'test-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+      }));
+    });
+  });
+  const alias = 'openshell:resolve:env:ANTHROPIC_API_KEY';
+  const previousSandboxKey = process.env.W8_SANDBOX_KEY;
+  process.env.W8_SANDBOX_KEY = 'w8c_capture-only';
+  const proxy = await startProxy({
+    targetBase: upstream.url,
+    provider: 'openrouter',
+    anthropicKey: alias,
+  });
+  try {
+    const res = await postJson(proxy.url, '/v1/messages', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(upstreamHeaders['x-api-key'], alias);
+    assert.equal(upstreamHeaders.authorization, 'Bearer w8c_capture-only');
+  } finally {
+    if (previousSandboxKey === undefined) delete process.env.W8_SANDBOX_KEY;
+    else process.env.W8_SANDBOX_KEY = previousSandboxKey;
+    await proxy.close();
+    await upstream.close();
+  }
+});
+
+test('OpenHands chat completions keeps gateway and provider credentials separate', async () => {
+  let upstreamHeaders = null;
+  const upstream = await startMockUpstream((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      upstreamHeaders = req.headers;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"id":"chatcmpl-openhands","choices":[]}');
+    });
+  });
+  const alias = 'openshell:resolve:env:OPENAI_API_KEY';
+  const previousSandboxKey = process.env.W8_SANDBOX_KEY;
+  process.env.W8_SANDBOX_KEY = 'w8c_capture-only';
+  const proxy = await startProxy({
+    targetBase: upstream.url,
+    provider: 'openai',
+    openAiKey: alias,
+  });
+  try {
+    const res = await postJson(proxy.url, '/v1/chat/completions', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(upstreamHeaders['x-api-key'], alias);
+    assert.equal(upstreamHeaders.authorization, 'Bearer w8c_capture-only');
+  } finally {
+    if (previousSandboxKey === undefined) delete process.env.W8_SANDBOX_KEY;
+    else process.env.W8_SANDBOX_KEY = previousSandboxKey;
+    await proxy.close();
+    await upstream.close();
+  }
+});

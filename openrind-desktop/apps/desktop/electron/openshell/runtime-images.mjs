@@ -52,7 +52,7 @@ function createDockerPullProgress(image, onProgress, startPercent, endPercent) {
   return (chunk) => {
     const report = (activeLine) => {
       const ratios = [...layers.values()].map((state) => {
-        if (state.complete) return 1;
+        if (state.complete) return { ratio: 1, weight: Math.max(state.downloadTotal, state.extractTotal) };
         const download = state.downloadComplete
           ? 1
           : state.downloadTotal > 0
@@ -61,14 +61,28 @@ function createDockerPullProgress(image, onProgress, startPercent, endPercent) {
         const extract = state.extractTotal > 0
           ? Math.min(1, state.extractCurrent / state.extractTotal)
           : 0;
-        return download * 0.65 + extract * 0.35;
+        return {
+          ratio: download * 0.65 + extract * 0.35,
+          weight: Math.max(state.downloadTotal, state.extractTotal),
+        };
       });
-      const fraction = ratios.length
-        ? ratios.reduce((total, value) => total + value, 0) / ratios.length
-        : 0;
+      const weighted = ratios.filter((state) => state.weight > 0);
+      const fraction = weighted.length
+        ? weighted.reduce((total, state) => total + state.ratio * state.weight, 0) /
+          weighted.reduce((total, state) => total + state.weight, 0)
+        : ratios.length
+          ? ratios.reduce((total, state) => total + state.ratio, 0) / ratios.length
+          : 0;
+      const pullRange = endPercent - startPercent - 3;
+      const awaitingLayerSize = [...layers.values()].some(
+        (state) => !state.complete && state.downloadTotal <= 0 && state.extractTotal <= 0,
+      );
+      const discoveryCap = startPercent + Math.max(1, Math.round(pullRange * 0.05));
+      const calculated = Math.round(startPercent + pullRange * fraction);
       const percent = Math.min(
-        Math.max(startPercent, endPercent - 1),
-        Math.max(lastPercent, Math.round(startPercent + (endPercent - startPercent) * fraction)),
+        Math.max(startPercent, endPercent - 3),
+        awaitingLayerSize ? discoveryCap : Number.POSITIVE_INFINITY,
+        Math.max(lastPercent, calculated),
       );
       const message = `Downloading ${image}: ${activeLine}`;
       const statusUpdate = !/\b(?:Downloading|Extracting)\b/i.test(activeLine);
@@ -138,12 +152,13 @@ async function pullImage({
   const reportProgress = createDockerPullProgress(image, onProgress, progressStart, progressEnd);
   const pulled = await run(
     ["-d", DISTRO_NAME, "--", "docker", "pull", image],
-    { timeout: 10 * 60_000, signal, onOutput: reportProgress },
+    { timeout: 30 * 60_000, signal, onOutput: reportProgress },
   );
   if (pulled.exitCode !== 0) {
     throw new Error(`Could not download ${image}: ${errorDetail(pulled)}`);
   }
 
+  onProgress?.({ phase: "images", message: `Validating ${image}…`, percent: progressEnd - 2 });
   const inspected = await inspectImage(image, run, { signal, requiredContract });
   if (inspected.exitCode !== 0) {
     throw new Error(`Docker could not inspect ${image}: ${errorDetail(inspected)}`);
@@ -158,9 +173,10 @@ async function pullImage({
     );
   }
 
+  onProgress?.({ phase: "images", message: `Preparing ${localImage}…`, percent: progressEnd - 1 });
   const tagged = await run(
     ["-d", DISTRO_NAME, "--", "docker", "tag", image, localImage],
-    { timeout: 15_000, signal },
+    { timeout: 60_000, retries: 1, signal },
   );
   if (tagged.exitCode !== 0) {
     throw new Error(`Could not tag ${image} as ${localImage}: ${errorDetail(tagged)}`);

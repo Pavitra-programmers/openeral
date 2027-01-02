@@ -163,8 +163,9 @@ export function SandboxView(props: SandboxViewProps) {
     )
   );
 
-  const estimatedTotalSeconds = 150;
-  const remainingSeconds = Math.max(0, Math.round(estimatedTotalSeconds * (1 - currentPercent / 100)));
+  const remainingSeconds = currentPercent > 0
+    ? Math.max(0, Math.round(elapsedSeconds * (100 - currentPercent) / currentPercent))
+    : null;
   const formatTime = (secs: number) => {
     const mins = Math.floor(secs / 60);
     const rem = secs % 60;
@@ -442,7 +443,9 @@ export function SandboxView(props: SandboxViewProps) {
                     <Clock size={12} className="text-gray-9" />
                     <span>Elapsed: {formatTime(elapsedSeconds)}</span>
                     <span className="text-gray-8">·</span>
-                    <span className="text-gray-11">~{formatTime(remainingSeconds)} remaining</span>
+                    <span className="text-gray-11">
+                      {remainingSeconds === null ? "Estimating time…" : `~${formatTime(remainingSeconds)} remaining`}
+                    </span>
                   </div>
                   <span className="rounded-full bg-gray-3/60 px-2 py-0.5 font-mono text-xs font-semibold text-gray-12 border border-dls-border">
                     {currentPercent}%
