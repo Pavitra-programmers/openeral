@@ -714,6 +714,7 @@ async function existingFuseSandboxMatchesImage(name, imageDigest) {
 
 async function requireFuseImage(onProgress) {
   const pullPolicy = FUSE_IMAGE_PULL_POLICY.toLowerCase();
+  let lastDownloadError = null;
   if (pullPolicy === "always") {
     try {
       await downloadLatestFuseImage({
@@ -721,7 +722,8 @@ async function requireFuseImage(onProgress) {
         onProgress,
       });
       return "openrind-shell-fuse:local";
-    } catch {
+    } catch (error) {
+      lastDownloadError = error;
       onProgress?.({ phase: "image", message: "Latest sandbox download failed; checking the installed image…" });
     }
   }
@@ -736,47 +738,11 @@ async function requireFuseImage(onProgress) {
   if (pullPolicy !== "never" && pullPolicy !== "always") {
     for (const remoteCandidate of FUSE_CANDIDATE_IMAGES) {
       if (remoteCandidate.endsWith(":local")) continue;
-      onProgress?.({
-        phase: "image",
-        message: `Downloading Openrind Shell FUSE image (${remoteCandidate})...`,
-      });
-      let lastMessage = "";
-      const pulled = await wslRun(
-        ["-d", DISTRO_NAME, "--", "docker", "pull", remoteCandidate],
-        {
-          timeout: 10 * 60_000,
-          onOutput: (chunk) => {
-            const lines = String(chunk).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-            const activeLine = lines[lines.length - 1];
-            if (activeLine && (activeLine.includes("Downloading") || activeLine.includes("Extracting") || activeLine.includes("Pull complete") || activeLine.includes("Download complete"))) {
-              const msg = `Downloading ${remoteCandidate}: ${activeLine}`;
-              if (msg !== lastMessage) {
-                lastMessage = msg;
-                onProgress?.({ phase: "image", message: msg });
-              }
-            }
-          },
-        },
-      ).catch(() => ({ exitCode: -1, stdout: "", stderr: "" }));
-
-      if (pulled.exitCode === 0) {
-        const inspect = await inspectFuseImage(remoteCandidate);
-        if (inspect.exitCode === 0 && inspect.stdout.trim() === IMAGE_CONTRACT) {
-          // Tag as local for offline consistency
-          await wslRun(
-            [
-              "-d",
-              DISTRO_NAME,
-              "--",
-              "docker",
-              "tag",
-              remoteCandidate,
-              "openrind-shell-fuse:local",
-            ],
-            { timeout: 15_000 },
-          ).catch(() => {});
-          return "openrind-shell-fuse:local";
-        }
+      try {
+        await downloadLatestFuseImage({ image: remoteCandidate, onProgress });
+        return "openrind-shell-fuse:local";
+      } catch (error) {
+        lastDownloadError = error;
       }
     }
   }
@@ -787,8 +753,9 @@ async function requireFuseImage(onProgress) {
     return "openrind-shell-fuse:local";
   }
 
+  const detail = lastDownloadError?.message ? ` Last download error: ${lastDownloadError.message}` : "";
   throw new Error(
-    `The Openrind Shell FUSE image (${FUSE_IMAGE}) is unavailable in Openrind Desktop's Docker daemon.`,
+    `The Openrind Shell FUSE image (${FUSE_IMAGE}) is unavailable in Openrind Desktop's Docker daemon.${detail}`,
   );
 }
 
@@ -1596,4 +1563,4 @@ export function imageForProfile(profile) {
   return FUSE_IMAGE;
 }
 
-export const __testing = { normalizeProviderRows, normalizeSandboxRows };
+export const __testing = { normalizeProviderRows, normalizeSandboxRows, requireFuseImage };

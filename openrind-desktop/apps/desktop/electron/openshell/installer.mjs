@@ -22,7 +22,6 @@ import {
 } from "./cli.mjs";
 import { openshellDoctor } from "./doctor.mjs";
 import { ensureManagedFuseGateway } from "./fuse-gateway.mjs";
-import { downloadLatestRuntimeImages } from "./runtime-images.mjs";
 import { DISTRO_NAME, distroExists, wslRun } from "./wsl.mjs";
 
 const DEFAULT_STATE_FILE = path.join(
@@ -754,101 +753,6 @@ async function tryDockerGatewayFallback({ signal, onProgress }) {
 }
 
 /** @param {PhaseContext} ctx */
-async function phaseImages({ onProgress, signal, rootfsPath }) {
-  onProgress?.({
-    phase: "images",
-    message: "Checking OpenShell runtime images in Docker...",
-    percent: 0,
-  });
-
-  try {
-    await downloadLatestRuntimeImages({ onProgress, signal });
-    return;
-  } catch {
-    onProgress?.({
-      phase: "images",
-      message: "Latest image download failed; checking installed and bundled images…",
-    });
-  }
-
-  const inspect = await wslRun(
-    [
-      "-d",
-      DISTRO_NAME,
-      "--",
-      "docker",
-      "image",
-      "inspect",
-      "openrind-shell-fuse:local",
-    ],
-    { timeout: 15_000, signal },
-  ).catch(() => ({ exitCode: -1, stdout: "", stderr: "" }));
-
-  if (inspect.exitCode === 0) {
-    onProgress?.({
-      phase: "images",
-      message: "Runtime image openrind-shell-fuse:local is ready.",
-      percent: 100,
-    });
-    return;
-  }
-
-  // Check for bundled sandbox image tarball
-  let bundledTarball = null;
-  if (rootfsPath) {
-    const parentDir = path.dirname(rootfsPath);
-    for (const candidateName of ["sandbox-fuse-image.tar.xz", "sandbox-fuse-image.tar.gz", "sandbox-image.tar.gz", "sandbox-image.tar"]) {
-      const candidate = path.join(parentDir, candidateName);
-      if (existsSync(candidate)) {
-        bundledTarball = candidate;
-        break;
-      }
-    }
-  }
-
-  if (bundledTarball) {
-    onProgress?.({
-      phase: "images",
-      message: `Loading bundled OpenShell sandbox image into Docker (${path.basename(bundledTarball)})...`,
-      percent: 20,
-    });
-
-    const absolute = path.resolve(bundledTarball);
-    const match = /^([A-Za-z]):[\\/](.*)$/.exec(absolute);
-    if (match) {
-      const wslTarPath = `/mnt/${match[1].toLowerCase()}/${match[2].replaceAll("\\", "/")}`;
-      const load = await wslRun(
-        [
-          "-d",
-          DISTRO_NAME,
-          "--",
-          "docker",
-          "load",
-          "-i",
-          wslTarPath,
-        ],
-        { timeout: 15 * 60_000, signal },
-      ).catch(() => ({ exitCode: -1, stdout: "", stderr: "" }));
-
-      if (load.exitCode === 0) {
-        onProgress?.({
-          phase: "images",
-          message: "Bundled sandbox image loaded into Docker.",
-          percent: 100,
-        });
-        return;
-      }
-    }
-  }
-
-  onProgress?.({
-    phase: "images",
-    message: "Sandbox image pull deferred to sandbox provisioning.",
-    percent: 100,
-  });
-}
-
-/** @param {PhaseContext} ctx */
 async function phaseVerify({ onProgress }) {
   onProgress?.({
     phase: "verify",
@@ -881,7 +785,6 @@ const DEFAULT_PHASES = [
   { id: "distro", run: phaseDistro },
   { id: "docker", run: phaseDocker },
   { id: "openshell", run: phaseOpenshell },
-  { id: "images", run: phaseImages },
   { id: "verify", run: phaseVerify },
 ];
 

@@ -102,6 +102,10 @@ function makeStubPhase(id, behavior = {}) {
 }
 
 test("installOpenShellStack runs all phases and writes ready state", async () => {
+  assert.deepEqual(
+    installer.__testing.DEFAULT_PHASES.map((phase) => phase.id),
+    ["preflight", "wsl", "distro", "docker", "openshell", "verify"],
+  );
   const calls = [];
   const phases = ["preflight", "wsl", "distro", "docker", "openshell", "verify"].map(
     (id) => makeStubPhase(id, { calls }),

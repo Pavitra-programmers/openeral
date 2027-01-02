@@ -36,6 +36,7 @@ export type OpenShellInstallProgress = {
 
 export type OpenShellInstallStatus = {
   status: "idle" | "running" | "ready" | "reboot_required" | "cancelled" | "cancelling" | "failed";
+  operation?: "install" | "images" | null;
   lastEvent?: OpenShellInstallProgress | null;
   state?: {
     completed: string[];

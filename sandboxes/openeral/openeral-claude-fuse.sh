@@ -73,7 +73,8 @@ case "$PWD" in
 esac
 
 if [ -d /sandbox/work ]; then
-  cat <<EOF > /sandbox/work/CLAUDE.md
+  _openrind_claude_guidance_tmp="/sandbox/work/.openrind-claude-guidance-$$"
+  if cat <<EOF > "$_openrind_claude_guidance_tmp"
 # Openrind Workspace
 
 Active Browser Pod: ${BROWSER_POD_NAME:-openrind-browser-pod} (Port ${BROWSER_POD_PORT:-9222})
@@ -99,6 +100,16 @@ NOTE: You do NOT need graphical vision or screenshots to read prices or content;
 
 NEVER use curl, wget, or Fetch for shopping/interactive websites. Always use the browser tools above.
 EOF
+  then
+    if ! mv -f "$_openrind_claude_guidance_tmp" /sandbox/work/CLAUDE.md; then
+      rm -f "$_openrind_claude_guidance_tmp" 2>/dev/null || true
+      echo "openrind-shell: WARNING: could not update optional workspace guidance" >&2
+    fi
+  else
+    rm -f "$_openrind_claude_guidance_tmp" 2>/dev/null || true
+    echo "openrind-shell: WARNING: could not write optional workspace guidance" >&2
+  fi
+  unset _openrind_claude_guidance_tmp
 fi
 
 # Clean up workspace-level settings that cause FUSE path vetting errors in Claude Code

@@ -47,7 +47,7 @@ RUN cargo build --locked --release -p openeral-fused \
 
 FROM ghcr.io/nvidia/openshell-community/sandboxes/base:latest
 
-LABEL com.openrind.desktop.fuse-contract="fuse-haloop-required-v30-sandbox-keys"
+LABEL com.openrind.desktop.fuse-contract="fuse-haloop-required-v31-atomic-guidance"
 
 USER root
 
@@ -150,7 +150,7 @@ RUN chmod 755 /usr/local/bin/openrind-shell-fused /usr/local/bin/claude /usr/loc
     && bash -n /opt/openrind-shell/setup.sh \
     && node --check /opt/openrind-shell/configure-haloop.mjs \
     && node --check /opt/openrind-shell/configure-openclaw-fuse.mjs \
-    && printf '%s' fuse-haloop-required-v30-sandbox-keys > /opt/openrind-shell/desktop-contract \
+    && printf '%s' fuse-haloop-required-v31-atomic-guidance > /opt/openrind-shell/desktop-contract \
     && ln -sf /usr/local/bin/openrind-shell-fused /usr/local/bin/openeral-fused \
     && ln -sf /opt/openrind-shell/setup.sh /usr/local/bin/openrind-shell \
     && ln -sf /opt/openrind-shell/setup.sh /usr/local/bin/openrind-shell-init \

@@ -55,6 +55,42 @@ test("latest runtime download pulls, validates, and tags both images", async () 
   assert.equal(progress.at(-1).percent, 100);
 });
 
+test("Docker output objects produce monotonic progress for both images", async () => {
+  const progress = [];
+  const run = async (args, options) => {
+    if (args.includes("pull")) {
+      options.onOutput({
+        stream: "stdout",
+        text: "abc123: Pulling fs layer\rabc123: Downloading 50MiB / 100MiB\rabc123: Download complete\rabc123: Extracting 50MiB / 100MiB\rabc123: Pull complete\r",
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (args.includes("inspect")) {
+      const sandbox = args.includes(FUSE_REMOTE_IMAGE);
+      return {
+        exitCode: 0,
+        stdout: sandbox ? `${SANDBOX_ID}|${FUSE_IMAGE_CONTRACT}` : BROWSER_ID,
+        stderr: "",
+      };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+
+  await downloadLatestRuntimeImages({
+    run,
+    ensureDistro: async () => {},
+    onProgress: (event) => progress.push(event),
+  });
+
+  const percents = progress.map((event) => event.percent);
+  assert.equal(percents[0], 0);
+  assert.equal(percents.at(-1), 100);
+  assert.deepEqual(percents, [...percents].sort((left, right) => left - right));
+  assert.ok(percents.some((value) => value > 0 && value < 60));
+  assert.ok(percents.some((value) => value > 60 && value < 100));
+  assert.ok(progress.some((event) => event.message.includes("50MiB / 100MiB")));
+});
+
 test("sandbox download rejects an outdated image contract before tagging", async () => {
   const calls = [];
   const run = async (args) => {
@@ -68,7 +104,7 @@ test("sandbox download rejects an outdated image contract before tagging", async
 
   await assert.rejects(
     downloadLatestFuseImage({ run, ensureDistro: async () => {} }),
-    /fuse-haloop-required-v30-sandbox-keys is required/,
+    /fuse-haloop-required-v31-atomic-guidance is required/,
   );
   assert.equal(calls.some((args) => args.includes("tag")), false);
 });

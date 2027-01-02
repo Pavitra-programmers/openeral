@@ -509,6 +509,8 @@ const openshellInstaller = {
   lastEvent: null,
   /** Most recent terminal status: "idle" | "running" | "ready" | "reboot_required" | "cancelled" | "failed". */
   status: "idle",
+  /** Active or most recent operation: "install" | "images". */
+  operation: null,
 };
 
 function resolveOpenShellRootfsPath() {
@@ -2548,12 +2550,13 @@ async function handleDesktopInvoke(event, command, ...args) {
     }
     case "openshellDownloadLatestImages": {
       if (openshellInstaller.promise) {
-        return { status: "running", lastEvent: openshellInstaller.lastEvent };
+        return { status: "running", operation: openshellInstaller.operation, lastEvent: openshellInstaller.lastEvent };
       }
       const ac = new AbortController();
       openshellInstaller.abortController = ac;
       openshellInstaller.status = "running";
-      openshellInstaller.lastEvent = { phase: "images", status: "starting" };
+      openshellInstaller.operation = "images";
+      openshellInstaller.lastEvent = { phase: "images", status: "starting", percent: 0 };
       openshellInstaller.promise = downloadLatestRuntimeImages({
         signal: ac.signal,
         onProgress: (evt) => emitOpenShellInstallProgress(evt),
@@ -2583,7 +2586,7 @@ async function handleDesktopInvoke(event, command, ...args) {
     }
     case "openshellInstallStart": {
       if (openshellInstaller.promise) {
-        return { status: "running", lastEvent: openshellInstaller.lastEvent };
+        return { status: "running", operation: openshellInstaller.operation, lastEvent: openshellInstaller.lastEvent };
       }
       // UAC heads-up: only meaningful on Windows and only when WSL is not
       // already installed (= first run). Phase 6's installer detects that
@@ -2616,6 +2619,7 @@ async function handleDesktopInvoke(event, command, ...args) {
       const ac = new AbortController();
       openshellInstaller.abortController = ac;
       openshellInstaller.status = "running";
+      openshellInstaller.operation = "install";
       openshellInstaller.lastEvent = { phase: "preflight", status: "starting" };
       openshellInstaller.promise = installOpenShellStack({
         rootfsPath: resolveOpenShellRootfsPath(),
@@ -2654,6 +2658,7 @@ async function handleDesktopInvoke(event, command, ...args) {
       const persisted = await loadOpenShellInstallerState();
       return {
         status: openshellInstaller.status,
+        operation: openshellInstaller.operation,
         lastEvent: openshellInstaller.lastEvent,
         state: persisted,
       };

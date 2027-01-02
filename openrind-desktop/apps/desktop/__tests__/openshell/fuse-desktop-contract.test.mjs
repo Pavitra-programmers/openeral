@@ -16,9 +16,19 @@ test("desktop image and runtime share the current PTY bridge contract", async ()
     source("Dockerfile.openrind-shell"),
     source("openrind-desktop/apps/desktop/electron/openshell/fuse-sandbox.mjs"),
   ]);
-  assert.match(dockerfile, /fuse-haloop-required-v30-sandbox-keys/);
+  assert.match(dockerfile, /fuse-haloop-required-v31-atomic-guidance/);
   assert.match(dockerfile, /openrind-pty-bridge\.py/);
   assert.match(sandbox, /IMAGE_CONTRACT = FUSE_IMAGE_CONTRACT/);
+});
+
+test("image publication workflow covers runtime inputs and verifies contracts", async () => {
+  const workflow = await source(".github/workflows/publish-images.yml");
+  assert.match(workflow, /openrind-desktop\/apps\/desktop\/electron\/openshell\/runtime-images\.mjs/);
+  assert.match(workflow, /openrind-desktop\/packages\/browser-pods\/\*\*/);
+  assert.match(workflow, /Verify runtime image contracts/);
+  assert.match(workflow, /Verified runtime image contract/);
+  assert.match(workflow, /Build and push \$\{\{ matrix\.runtime \}\} sandbox image/);
+  assert.match(workflow, /Build and push browser-pod image/);
 });
 
 test("developer image builder targets the dedicated WSL daemon and validates FUSE runtime contracts", async () => {
@@ -28,7 +38,7 @@ test("developer image builder targets the dedicated WSL daemon and validates FUS
   ]);
   assert.match(builder, /openrind-desktop-openshell/);
   assert.match(builder, /openrind-shell-fuse:local/);
-  assert.match(builder, /fuse-haloop-required-v30-sandbox-keys/);
+  assert.match(builder, /fuse-haloop-required-v31-atomic-guidance/);
   assert.match(builder, /"docker",\s*"build"/);
   assert.match(builder, /"docker",\s*"image",\s*"inspect"/);
   assert.match(
@@ -710,6 +720,15 @@ test("desktop connections replace the login shell and keep first paint free of s
   );
   assert.doesNotMatch(claudeLauncher, /for target_skills_dir/);
   assert.match(claudeLauncher, /\/usr\/local\/bin\/claude-real/);
+  assert.match(
+    claudeLauncher,
+    /mv -f "\$_openrind_claude_guidance_tmp" \/sandbox\/work\/CLAUDE\.md/,
+  );
+  assert.doesNotMatch(claudeLauncher, /cat <<EOF > \/sandbox\/work\/CLAUDE\.md/);
+  assert.match(
+    desktopLauncher,
+    /mv -f "\$_openrind_agents_guidance_tmp" \/sandbox\/work\/AGENTS\.md/,
+  );
 
   assert.match(openclawLauncher, /OPENRIND_SHELL_HOME=\/sandbox\/work/);
   assert.match(openclawLauncher, /if ! cd "\$OPENRIND_SHELL_HOME"/);
@@ -830,7 +849,7 @@ test("sandbox polling reuses a healthy gateway and launch errors keep diagnostic
 });
 
 
-test("latest runtime images download automatically and through Settings", async () => {
+test("latest runtime images download during provisioning and explicitly through Settings", async () => {
   const [images, runtime, sandbox, installer, main, state, view, route] = await Promise.all([
     source("openrind-desktop/apps/desktop/electron/openshell/runtime-images.mjs"),
     source("openrind-desktop/apps/desktop/electron/openshell/fuse-runtime.mjs"),
@@ -843,13 +862,18 @@ test("latest runtime images download automatically and through Settings", async 
   ]);
   assert.match(images, /sandbox:fuse/);
   assert.match(images, /browser-pod:latest/);
-  assert.match(runtime, /\|\| "Always"/);
+  assert.match(runtime, /\|\| "IfNotPresent"/);
   assert.match(sandbox, /pullPolicy === "always"/);
   assert.match(sandbox, /await downloadLatestBrowserPodImage/);
   assert.match(sandbox, /existingFuseSandboxMatchesImage/);
-  assert.match(installer, /await downloadLatestRuntimeImages/);
+  assert.match(sandbox, /Last download error/);
+  assert.doesNotMatch(installer, /downloadLatestRuntimeImages|id: "images"/);
+  assert.match(images, /chunk\?\.text/);
   assert.match(main, /case "openshellDownloadLatestImages"/);
+  assert.match(main, /openshellInstaller\.operation = "images"/);
   assert.match(state, /"openshellDownloadLatestImages"/);
   assert.match(view, /Download latest images/);
+  assert.match(view, /props\.installStatus\?\.operation === "images"/);
+  assert.doesNotMatch(view, /Sandbox Images/);
   assert.match(route, /onDownloadLatestImages/);
 });

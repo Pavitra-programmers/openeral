@@ -4,13 +4,13 @@ export const FUSE_REMOTE_IMAGE = "ghcr.io/pavitra-programmers/openeral/sandbox:f
 export const BROWSER_POD_REMOTE_IMAGE = "ghcr.io/pavitra-programmers/openeral/browser-pod:latest";
 export const FUSE_LOCAL_IMAGE = "openrind-shell-fuse:local";
 export const BROWSER_POD_LOCAL_IMAGE = "openrind-browser-pod:latest";
-export const FUSE_IMAGE_CONTRACT = "fuse-haloop-required-v30-sandbox-keys";
+export const FUSE_IMAGE_CONTRACT = "fuse-haloop-required-v31-atomic-guidance";
 
 function errorDetail(result) {
   return String(result?.stderr || result?.stdout || "no output").trim().slice(0, 500);
 }
 
-async function inspectImage(image, run, options) {
+function inspectImage(image, run, options) {
   return run(
     [
       "-d",
@@ -29,24 +29,116 @@ async function inspectImage(image, run, options) {
   );
 }
 
-async function pullImage({ image, localImage, requiredContract, onProgress, signal, run }) {
-  onProgress?.({ phase: "images", message: `Downloading the latest ${image} image…`, percent: 20 });
+function byteSize(value, unit) {
+  const units = {
+    b: 1,
+    kb: 1000,
+    mb: 1000 ** 2,
+    gb: 1000 ** 3,
+    tb: 1000 ** 4,
+    kib: 1024,
+    mib: 1024 ** 2,
+    gib: 1024 ** 3,
+    tib: 1024 ** 4,
+  };
+  return Number(value) * (units[String(unit).toLowerCase()] ?? 1);
+}
+
+function createDockerPullProgress(image, onProgress, startPercent, endPercent) {
+  const layers = new Map();
+  let lastPercent = startPercent;
   let lastMessage = "";
+
+  return (chunk) => {
+    const report = (activeLine) => {
+      const ratios = [...layers.values()].map((state) => {
+        if (state.complete) return 1;
+        const download = state.downloadComplete
+          ? 1
+          : state.downloadTotal > 0
+            ? Math.min(1, state.downloadCurrent / state.downloadTotal)
+            : 0;
+        const extract = state.extractTotal > 0
+          ? Math.min(1, state.extractCurrent / state.extractTotal)
+          : 0;
+        return download * 0.65 + extract * 0.35;
+      });
+      const fraction = ratios.length
+        ? ratios.reduce((total, value) => total + value, 0) / ratios.length
+        : 0;
+      const percent = Math.min(
+        Math.max(startPercent, endPercent - 1),
+        Math.max(lastPercent, Math.round(startPercent + (endPercent - startPercent) * fraction)),
+      );
+      const message = `Downloading ${image}: ${activeLine}`;
+      const statusUpdate = !/\b(?:Downloading|Extracting)\b/i.test(activeLine);
+      if (percent === lastPercent && !statusUpdate) return;
+      if (message === lastMessage && percent === lastPercent) return;
+      lastMessage = message;
+      lastPercent = percent;
+      onProgress?.({ phase: "images", message, percent });
+    };
+
+    const text = typeof chunk === "string" ? chunk : String(chunk?.text ?? "");
+    const lines = text.split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
+    let matched = false;
+    for (const line of lines) {
+      const match = /^([a-f0-9]{6,}):\s+(Pulling fs layer|Waiting|Downloading|Extracting|Download complete|Pull complete|Already exists)\b(.*)$/i.exec(line);
+      if (!match) continue;
+      matched = true;
+      const [, id, rawStatus, detail] = match;
+      const status = rawStatus.toLowerCase();
+      const state = layers.get(id) ?? {
+        downloadCurrent: 0,
+        downloadTotal: 0,
+        downloadComplete: false,
+        extractCurrent: 0,
+        extractTotal: 0,
+        complete: false,
+      };
+      layers.set(id, state);
+      if (status === "downloading" || status === "extracting") {
+        const size = /([\d.]+)\s*([KMGT]?i?B|B)\s*\/\s*([\d.]+)\s*([KMGT]?i?B|B)/i.exec(detail);
+        if (size) {
+          const current = byteSize(size[1], size[2]);
+          const total = byteSize(size[3], size[4]);
+          if (status === "downloading") {
+            state.downloadCurrent = current;
+            state.downloadTotal = total;
+          } else {
+            state.extractCurrent = current;
+            state.extractTotal = total;
+          }
+        }
+      } else if (status === "download complete") {
+        state.downloadComplete = true;
+      } else if (status === "pull complete" || status === "already exists") {
+        state.complete = true;
+      }
+      report(line);
+    }
+    if (!matched) {
+      const statusLine = [...lines].reverse().find((line) => /Image is up to date|Downloaded newer image/i.test(line));
+      if (statusLine) report(statusLine);
+    }
+  };
+}
+
+async function pullImage({
+  image,
+  localImage,
+  requiredContract,
+  onProgress,
+  signal,
+  run,
+  progressStart = 0,
+  progressEnd = 100,
+}) {
+  onProgress?.({ phase: "images", message: `Downloading the latest ${image} image…`, percent: progressStart });
+  const reportProgress = createDockerPullProgress(image, onProgress, progressStart, progressEnd);
   const pulled = await run(
     ["-d", DISTRO_NAME, "--", "docker", "pull", image],
-    {
-      timeout: 10 * 60_000,
-      signal,
-      onOutput: (chunk) => {
-        const lines = String(chunk).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        const activeLine = lines.at(-1);
-        if (!activeLine || !/Downloading|Extracting|Pull complete|Download complete|Image is up to date/.test(activeLine)) return;
-        const message = `Downloading ${image}: ${activeLine}`;
-        if (message === lastMessage) return;
-        lastMessage = message;
-        onProgress?.({ phase: "images", message });
-      },
-    },
+    { timeout: 10 * 60_000, signal, onOutput: reportProgress },
   );
   if (pulled.exitCode !== 0) {
     throw new Error(`Could not download ${image}: ${errorDetail(pulled)}`);
@@ -73,6 +165,7 @@ async function pullImage({ image, localImage, requiredContract, onProgress, sign
   if (tagged.exitCode !== 0) {
     throw new Error(`Could not tag ${image} as ${localImage}: ${errorDetail(tagged)}`);
   }
+  onProgress?.({ phase: "images", message: `${image} is ready.`, percent: progressEnd });
   return { remoteImage: image, localImage, id };
 }
 
@@ -85,6 +178,8 @@ export async function downloadLatestFuseImage(options = {}) {
     requiredContract: FUSE_IMAGE_CONTRACT,
     onProgress: options.onProgress,
     signal: options.signal,
+    progressStart: options.progressStart,
+    progressEnd: options.progressEnd,
     run,
   });
 }
@@ -98,6 +193,8 @@ export async function downloadLatestBrowserPodImage(options = {}) {
     requiredContract: null,
     onProgress: options.onProgress,
     signal: options.signal,
+    progressStart: options.progressStart,
+    progressEnd: options.progressEnd,
     run,
   });
 }
@@ -106,13 +203,17 @@ export async function downloadLatestRuntimeImages(options = {}) {
   const ensureDistro = options.ensureDistro ?? ensureDistroRunning;
   await ensureDistro();
   const ready = async () => {};
-  const sandbox = await downloadLatestFuseImage({ ...options, ensureDistro: ready });
-  options.onProgress?.({ phase: "images", message: "Latest sandbox image is ready.", percent: 60 });
-  const browser = await downloadLatestBrowserPodImage({ ...options, ensureDistro: ready });
-  options.onProgress?.({
-    phase: "images",
-    message: "Latest sandbox and browser images are ready.",
-    percent: 100,
+  const sandbox = await downloadLatestFuseImage({
+    ...options,
+    ensureDistro: ready,
+    progressStart: 0,
+    progressEnd: 60,
+  });
+  const browser = await downloadLatestBrowserPodImage({
+    ...options,
+    ensureDistro: ready,
+    progressStart: 60,
+    progressEnd: 100,
   });
   return { sandbox, browser };
 }

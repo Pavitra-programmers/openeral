@@ -172,7 +172,8 @@ fi
 
 # Write workspace guidance for all agents (Claude Code, OpenClaw, Codex CLI, OpenHands)
 if [ -d /sandbox/work ]; then
-  cat <<'EOF' > /sandbox/work/AGENTS.md
+  _openrind_agents_guidance_tmp="/sandbox/work/.openrind-agents-guidance-$$"
+  if cat <<'EOF' > "$_openrind_agents_guidance_tmp"
 # Openrind Workspace
 
 Active Browser Pod: openrind-browser-pod (Port 9222)
@@ -198,8 +199,24 @@ NOTE: You do NOT need graphical vision or screenshots to read prices or content;
 
 DO NOT output pseudo-tool tags like <|message_model|>. ALWAYS execute real tool calls or bash commands in the terminal using the command execution tool.
 EOF
-  cp -f /sandbox/work/AGENTS.md /sandbox/work/CLAUDE.md 2>/dev/null || true
-  cp -f /sandbox/work/AGENTS.md /sandbox/work/CODEX.md 2>/dev/null || true
+  then
+    if mv -f "$_openrind_agents_guidance_tmp" /sandbox/work/AGENTS.md; then
+      for _openrind_guidance_name in CLAUDE.md CODEX.md; do
+        _openrind_guidance_copy="/sandbox/work/.openrind-${_openrind_guidance_name}-$$"
+        if cp /sandbox/work/AGENTS.md "$_openrind_guidance_copy" && \
+            mv -f "$_openrind_guidance_copy" "/sandbox/work/${_openrind_guidance_name}"; then
+          :
+        else
+          rm -f "$_openrind_guidance_copy" 2>/dev/null || true
+        fi
+      done
+    else
+      rm -f "$_openrind_agents_guidance_tmp" 2>/dev/null || true
+    fi
+  else
+    rm -f "$_openrind_agents_guidance_tmp" 2>/dev/null || true
+  fi
+  unset _openrind_agents_guidance_tmp _openrind_guidance_name _openrind_guidance_copy
 fi
 
 # The login shell is transport plumbing only. Replace it with the selected

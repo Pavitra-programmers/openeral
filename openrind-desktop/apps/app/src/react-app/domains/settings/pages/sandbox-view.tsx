@@ -152,11 +152,14 @@ export function SandboxView(props: SandboxViewProps) {
     ? props.progressLog[props.progressLog.length - 1]
     : null;
 
+  const downloadingImages = running && props.installStatus?.operation === "images";
+  const runningInstall = running && !downloadingImages;
+
   const currentPercent = Math.min(
     100,
     Math.max(
-      running ? 10 : 0,
-      lastProgressEvent?.percent ?? (running ? 25 : 0)
+      runningInstall ? 10 : 0,
+      lastProgressEvent?.percent ?? (runningInstall ? 25 : 0)
     )
   );
 
@@ -168,9 +171,8 @@ export function SandboxView(props: SandboxViewProps) {
     return mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
   };
   const isReady = props.doctor?.status === "ready";
-  const downloadingImages = running && lastProgressEvent?.phase === "images";
   const showProgressBar = running;
-  const installButtonLabel = running && !isReady
+  const installButtonLabel = runningInstall && !isReady
     ? "Installing…"
     : props.installStatus?.status === "reboot_required"
       ? "Resume after reboot"
@@ -197,6 +199,21 @@ export function SandboxView(props: SandboxViewProps) {
         : props.doctor?.status === "missing" || !props.doctor
           ? "border-gray-7/50 bg-gray-2/40 text-gray-10"
           : "border-red-7/60 bg-red-3/30 text-red-12";
+
+  const progressSteps = downloadingImages
+    ? [
+        { label: "1. Sandbox image", percent: 0 },
+        { label: "2. Browser image", percent: 60 },
+        { label: "3. Ready", percent: 100 },
+      ]
+    : [
+        { label: "1. Preflight", percent: 10 },
+        { label: "2. WSL2", percent: 25 },
+        { label: "3. Distro Import", percent: 45 },
+        { label: "4. Docker Engine", percent: 65 },
+        { label: "5. Gateway & CLI", percent: 80 },
+        { label: "6. Ready", percent: 100 },
+      ];
 
   return (
     <div className="space-y-6">
@@ -372,7 +389,7 @@ export function SandboxView(props: SandboxViewProps) {
                 !installCanStart(props.doctor, props.installStatus, props.os) || props.actionBusy
               }
             >
-              {running ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : null}
+              {runningInstall ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : null}
               {installButtonLabel}
             </Button>
             <Button
@@ -390,7 +407,7 @@ export function SandboxView(props: SandboxViewProps) {
             </Button>
             {running ? (
               <Button variant="outline" onClick={props.onCancelInstall} disabled={props.actionBusy}>
-                Cancel install
+                {downloadingImages ? "Cancel download" : "Cancel install"}
               </Button>
             ) : null}
             {props.doctor?.status === "degraded" ? (
@@ -417,7 +434,7 @@ export function SandboxView(props: SandboxViewProps) {
                 <div className="flex items-center gap-2 font-medium text-gray-12">
                   <Loader2 size={14} className="animate-spin text-blue-500" />
                   <span className="text-sm">
-                    {lastProgressEvent?.message || "Installing OpenShell stack..."}
+                    {lastProgressEvent?.message || (downloadingImages ? "Preparing image download…" : "Installing OpenShell stack...")}
                   </span>
                 </div>
                 <div className="flex items-center gap-3">
@@ -441,33 +458,14 @@ export function SandboxView(props: SandboxViewProps) {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-gray-10">
-                <span className={currentPercent >= 10 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  1. Preflight
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 25 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  2. WSL2
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 45 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  3. Distro Import
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 65 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  4. Docker Engine
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 80 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  5. Gateway & CLI
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 95 ? "text-gray-12 font-medium" : "text-gray-8"}>
-                  6. Sandbox Images
-                </span>
-                <span>→</span>
-                <span className={currentPercent >= 100 ? "text-green-9 font-medium" : "text-gray-8"}>
-                  7. Ready
-                </span>
+                {progressSteps.map((step, index) => (
+                  <span key={step.label} className="contents">
+                    <span className={currentPercent >= step.percent ? "text-gray-12 font-medium" : "text-gray-8"}>
+                      {step.label}
+                    </span>
+                    {index < progressSteps.length - 1 ? <span>→</span> : null}
+                  </span>
+                ))}
               </div>
             </div>
           ) : null}

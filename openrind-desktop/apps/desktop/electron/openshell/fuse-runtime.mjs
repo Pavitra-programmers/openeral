@@ -32,7 +32,7 @@ export const FUSE_IMAGE =
     : FUSE_CANDIDATE_IMAGES[0]);
 
 export const FUSE_IMAGE_PULL_POLICY =
-  process.env.OPENRIND_DESKTOP_SANDBOX_PULL_POLICY?.trim() || "Always";
+  process.env.OPENRIND_DESKTOP_SANDBOX_PULL_POLICY?.trim() || "IfNotPresent";
 
 export function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;

@@ -1,4 +1,4 @@
-name: Publish sandbox image
+name: Publish sandbox and browser images
 
 on:
   push:
@@ -11,6 +11,14 @@ on:
       - 'Dockerfile.openrind-shell'
       - 'Dockerfile.openrind-shell-compat'
       - 'openeral-js/**'
+      - 'openrind-desktop/apps/desktop/electron/openshell/runtime-images.mjs'
+      - 'openrind-desktop/packaging/browser-client/**'
+      - 'openrind-desktop/packages/browser-client/**'
+      - 'openrind-desktop/packages/browser-contract/**'
+      - 'openrind-desktop/packages/browser-core/**'
+      - 'openrind-desktop/packages/browser-pods/**'
+      - 'openrind-desktop/packages/browser-providers/**'
+      - 'openrind-desktop/packages/browser-service/**'
       - '.claude/skills/**'
       - '.dockerignore'
       - 'sandboxes/openeral/**'
@@ -52,6 +60,28 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Verify runtime image contracts
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+
+          const runtime = readFileSync('openrind-desktop/apps/desktop/electron/openshell/runtime-images.mjs', 'utf8');
+          const contract = /FUSE_IMAGE_CONTRACT = "([^"]+)"/.exec(runtime)?.[1];
+          if (!contract) throw new Error('Desktop FUSE image contract is missing.');
+          const files = [
+            'Dockerfile.openrind-shell',
+            'Dockerfile.openeral',
+            'sandboxes/openeral/Dockerfile',
+            'openrind-desktop/apps/desktop/scripts/build-openshell-runtime-images.mjs',
+          ];
+          for (const file of files) {
+            if (!readFileSync(file, 'utf8').includes(contract)) {
+              throw new Error(`${file} does not contain required contract ${contract}.`);
+            }
+          }
+          console.log(`Verified runtime image contract: ${contract}`);
+          NODE
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
