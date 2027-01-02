@@ -50,6 +50,8 @@ test("latest runtime download pulls, validates, and tags both images", async () 
     [FUSE_REMOTE_IMAGE, FUSE_LOCAL_IMAGE],
     [BROWSER_POD_REMOTE_IMAGE, BROWSER_POD_LOCAL_IMAGE],
   ]);
+  const browserInspect = calls.find((args) => args.includes("inspect") && args.includes(BROWSER_POD_REMOTE_IMAGE));
+  assert.equal(browserInspect.at(-1), "{{.Id}}");
   assert.equal(progress.at(-1).percent, 100);
 });
 
